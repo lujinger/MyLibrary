@@ -4,6 +4,8 @@ from app.views import (
     BookListView, BookDetailView,
     LibraryListView, LibraryDetailView, LibraryBookActionView,
     BorrowListCreateView, BorrowReturnView,
+    BorrowRequestCreateView, BorrowRequestSentListView, BorrowRequestReceivedListView,
+    BorrowRequestApproveView, BorrowRequestRejectView,
 )
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
@@ -22,6 +24,12 @@ urlpatterns = [
     # 借阅流程
     path("borrow", BorrowListCreateView.as_view(), name="borrow-list"),
     path("borrow/<int:record_id>/return", BorrowReturnView.as_view(), name="borrow-return"),
+    # 借阅申请审批流（二期）
+    path("borrow-request", BorrowRequestCreateView.as_view(), name="borrow-request-create"),
+    path("borrow-request/sent", BorrowRequestSentListView.as_view(), name="borrow-request-sent"),
+    path("borrow-request/received", BorrowRequestReceivedListView.as_view(), name="borrow-request-received"),
+    path("borrow-request/<int:request_id>/approve", BorrowRequestApproveView.as_view(), name="borrow-request-approve"),
+    path("borrow-request/<int:request_id>/reject", BorrowRequestRejectView.as_view(), name="borrow-request-reject"),
     # API 文档
     path("schema", SpectacularAPIView.as_view(), name="schema"),
     path("docs", SpectacularSwaggerView.as_view(url_name="schema"), name="swagger-ui")
