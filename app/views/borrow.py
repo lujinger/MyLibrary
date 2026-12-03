@@ -92,8 +92,10 @@ class BorrowListCreateView(APIView):
                     borrower_name=data["borrower_name"],
                     due_date=data.get("due_date"),
                 )
+                # update_fields 会跳过 auto_now，需手动刷新 updated_at（借出是实质变更）
                 book.borrow_status = "borrowed"
-                book.save(update_fields=["borrow_status"])
+                book.updated_at = timezone.now()
+                book.save(update_fields=["borrow_status", "updated_at"])
         except IntegrityError:
             # 数据库唯一约束兜底：并发场景下视图校验可能同时通过，约束保证数据不脏
             return Response({"detail": "该书已借出，不能重复借出"}, status=status.HTTP_400_BAD_REQUEST)
@@ -119,6 +121,8 @@ class BorrowReturnView(APIView):
             record.return_date = timezone.localdate()
             record.save(update_fields=["return_date"])
             book = record.book
+            # update_fields 会跳过 auto_now，需手动刷新 updated_at（归还是实质变更）
             book.borrow_status = "available"
-            book.save(update_fields=["borrow_status"])
+            book.updated_at = timezone.now()
+            book.save(update_fields=["borrow_status", "updated_at"])
         return Response(BorrowOutSerializer(record).data, status=status.HTTP_200_OK)

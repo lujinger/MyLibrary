@@ -11,9 +11,13 @@ from rest_framework.views import APIView
 from app.models import Book, BorrowRecord, BorrowRequest
 from app.serializers.borrow_request import (
     BorrowRequestCreateSerializer,
+    BorrowRequestRejectSerializer,
     BorrowRequestOutSerializer,
     BorrowRequestListOutSerializer,
 )
+
+# 从模型 STATUS_CHOICES 派生合法状态集，杜绝与模型定义重复硬编码（模型加状态时这里自动同步）
+_VALID_STATUSES = {choice[0] for choice in BorrowRequest.STATUS_CHOICES}
 
 def _parse_page(request):
     try:
@@ -27,8 +31,8 @@ def _apply_status_filter(request, queryset):
     status_filter = request.query_params.get("status")
     if not status_filter:
         return queryset, None
-    if status_filter not in ("pending", "approved", "rejected"):
-        return None, Response({"detail": "status 参数只支持 pending / approved / rejected"},
+    if status_filter not in _VALID_STATUSES:
+        return None, Response({"detail": "status 参数只支持 " + " / ".join(sorted(_VALID_STATUSES))},
                               status=status.HTTP_400_BAD_REQUEST)
     return queryset.filter(status=status_filter), None
 
@@ -43,14 +47,11 @@ class BorrowRequestCreateView(APIView):
         request=BorrowRequestCreateSerializer, responses=BorrowRequestOutSerializer,
     )
     def post(self, request):
-        # book_id 与 book 模块的 library_id 同理：不在序列化器白名单，从原始请求数据读取
-        book_id = request.data.get("book_id")
-        if book_id is None:
-            return Response({"book_id": ["该字段是必填项。"]}, status=status.HTTP_400_BAD_REQUEST)
-        try:
-            book_id = int(book_id)
-        except (TypeError, ValueError):
-            return Response({"detail": "book_id 必须是整数"}, status=status.HTTP_400_BAD_REQUEST)
+        # 先做字段级校验（格式错误最先反馈），book_id 的必填/整数校验由序列化器统一负责
+        serializer = BorrowRequestCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        book_id = data["book_id"]
 
         # 校验顺序即契约语义：先可见性（404 不泄露存在性），后业务规则（400 说明原因）
         book = get_object_or_404(Book, Q(owner=request.user) | Q(permission="public"), book_id=book_id)
@@ -62,8 +63,6 @@ class BorrowRequestCreateView(APIView):
                                         status=BorrowRequest.STATUS_PENDING).exists():
             return Response({"detail": "你已有一条待处理的申请，请等待处理"}, status=status.HTTP_400_BAD_REQUEST)
 
-        serializer = BorrowRequestCreateSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
         try:
             borrow_request = serializer.save(book=book, requester=request.user)
         except IntegrityError:
@@ -118,7 +117,7 @@ class BorrowRequestReceivedListView(_BaseBorrowRequestListView):
         return BorrowRequest.objects.filter(book__owner=request.user)
 
 class BorrowRequestApproveView(APIView):
-    """批准申请：事务内把"意图"翻译成"事实"（生成借阅记录 + 置书已借出 + 拒绝其余pending）"""
+    """批准申请：CAS 抢占处理权 + 事务内生成借阅记录 + 置书已借出 + 自动拒绝其余pending"""
 
     permission_classes = [IsAuthenticated]
 
@@ -130,6 +129,9 @@ class BorrowRequestApproveView(APIView):
             request_id=request_id,
             book__owner=request.user,
         )
+        # 防御纵深：正常流程在申请时已拦，但防止 Admin/修数据脚本插入脏数据后书主批准自己的申请
+        if borrow_request.requester_id == request.user.pk:
+            return Response({"detail": "不能批准自己的借阅申请"}, status=status.HTTP_400_BAD_REQUEST)
         if borrow_request.status != BorrowRequest.STATUS_PENDING:
             return Response({"detail": "该申请已处理，不能重复操作"}, status=status.HTTP_400_BAD_REQUEST)
         book = borrow_request.book
@@ -138,9 +140,19 @@ class BorrowRequestApproveView(APIView):
 
         try:
             with transaction.atomic():
-                borrow_request.status = BorrowRequest.STATUS_APPROVED
-                borrow_request.decided_at = timezone.now()
-                borrow_request.save(update_fields=["status", "decided_at", "updated_at"])
+                # CAS（Compare-And-Swap）：把"状态仍是 pending"的判断与更新合成一条 SQL，
+                # 由数据库仲裁并发——不依赖唯一约束的隐式兜底，即使约束被误删也不会刷出重复记录
+                updated = BorrowRequest.objects.filter(
+                    pk=borrow_request.pk, status=BorrowRequest.STATUS_PENDING
+                ).update(
+                    status=BorrowRequest.STATUS_APPROVED,
+                    decided_at=timezone.now(),
+                    decided_by=request.user,
+                    updated_at=timezone.now(),
+                )
+                if updated == 0:
+                    # 并发下已被其他请求处理
+                    return Response({"detail": "该申请已处理，不能重复操作"}, status=status.HTTP_400_BAD_REQUEST)
 
                 # borrower_name 取申请人用户名（申请人是系统用户，与一期手工登记的自由文本不同）
                 BorrowRecord.objects.create(
@@ -149,11 +161,13 @@ class BorrowRequestApproveView(APIView):
                     due_date=borrow_request.due_date,
                     request=borrow_request,
                 )
+                # update_fields 会跳过 auto_now，需手动刷新 updated_at（批准借出是实质变更）
                 book.borrow_status = "borrowed"
-                book.save(update_fields=["borrow_status"])
+                book.updated_at = timezone.now()
+                book.save(update_fields=["borrow_status", "updated_at"])
 
                 # 约束保证一书同时仅一条在借：批准后其余 pending 永不可能再被批准，
-                # 批量拒绝给每个申请者确定终态，避免永久挂起
+                # 批量拒绝给每个申请者确定终态；decided_by 留空 = 系统自动拒绝，与手动拒绝可区分
                 BorrowRequest.objects.filter(book=book, status=BorrowRequest.STATUS_PENDING)\
                     .exclude(pk=borrow_request.pk).update(
                         status=BorrowRequest.STATUS_REJECTED,
@@ -161,16 +175,18 @@ class BorrowRequestApproveView(APIView):
                         updated_at=timezone.now(),
                     )
         except IntegrityError:
-            # 与一期一致：应用层校验被并发穿透时，DB 部分唯一约束兜底，转译为友好 400
+            # 应用层校验被并发穿透时，DB 部分唯一约束兜底，转译为友好 400
             return Response({"detail": "该书已被借出，无法批准"}, status=status.HTTP_400_BAD_REQUEST)
+        # CAS 通过 queryset.update 修改，内存对象已过期，回库重读以保证序列化最新状态
+        borrow_request.refresh_from_db()
         return Response(BorrowRequestOutSerializer(borrow_request).data, status=status.HTTP_200_OK)
 
 class BorrowRequestRejectView(APIView):
-    """拒绝申请：单行状态更新，无书状态变更"""
+    """拒绝申请：CAS 抢占处理权，记录拒绝原因与处理人"""
 
     permission_classes = [IsAuthenticated]
 
-    @extend_schema(summary="拒绝借阅申请", request=None, responses=BorrowRequestOutSerializer)
+    @extend_schema(summary="拒绝借阅申请", request=BorrowRequestRejectSerializer, responses=BorrowRequestOutSerializer)
     def post(self, request, request_id: int):
         borrow_request = get_object_or_404(
             BorrowRequest.objects.select_related("book", "requester"),
@@ -179,7 +195,22 @@ class BorrowRequestRejectView(APIView):
         )
         if borrow_request.status != BorrowRequest.STATUS_PENDING:
             return Response({"detail": "该申请已处理，不能重复操作"}, status=status.HTTP_400_BAD_REQUEST)
-        borrow_request.status = BorrowRequest.STATUS_REJECTED
-        borrow_request.decided_at = timezone.now()
-        borrow_request.save(update_fields=["status", "decided_at", "updated_at"])
+
+        serializer = BorrowRequestRejectSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        reject_reason = serializer.validated_data.get("reject_reason") or ""
+
+        # 同批准：CAS 把判断与写入合成一条 SQL，拒绝虽幂等但写法统一
+        updated = BorrowRequest.objects.filter(
+            pk=borrow_request.pk, status=BorrowRequest.STATUS_PENDING
+        ).update(
+            status=BorrowRequest.STATUS_REJECTED,
+            decided_at=timezone.now(),
+            decided_by=request.user,
+            reject_reason=reject_reason,
+            updated_at=timezone.now(),
+        )
+        if updated == 0:
+            return Response({"detail": "该申请已处理，不能重复操作"}, status=status.HTTP_400_BAD_REQUEST)
+        borrow_request.refresh_from_db()
         return Response(BorrowRequestOutSerializer(borrow_request).data, status=status.HTTP_200_OK)
