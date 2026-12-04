@@ -23,10 +23,12 @@
 | book | FK → book | CASCADE | 申请借阅的书 |
 | requester | FK → user | CASCADE | 申请发起人（必须是系统用户） |
 | due_date | date | 可空 | 希望的归还日期，不得早于今天 |
-| message | varchar(200) | 可空 | 申请留言 |
-| status | varchar(10) | 默认 pending | `pending / approved / rejected`；**落库**（审批结果无法从任何底层数据派生，与一期"可派生状态用 property"的规范不冲突） |
+| message | varchar(200) | 空串默认 | 申请留言；用空串表示"无"（禁用 null，避免 NULL / '' 三态查询） |
+| status | varchar(20) | 默认 pending | `pending / approved / rejected`；**落库**（审批结果无法从任何底层数据派生，与一期"可派生状态用 property"的规范不冲突）；视图层合法值从 `STATUS_CHOICES` 派生，杜绝硬编码 |
 | decided_at | datetime | 可空 | 批准/拒绝的时间 |
-| created_at / updated_at | datetime | auto | ordering: -created_at |
+| decided_by | FK → user | 可空 | 处理人；**空 = 批准时被系统自动拒绝**，非空 = 书主手动处理（区分两种拒绝来源） |
+| reject_reason | varchar(200) | 空串默认 | 拒绝原因；手动拒绝时由请求体传入，自动拒绝留空 |
+| created_at / updated_at | datetime | auto | ordering: `-created_at, -request_id`（第二排序键钉死顺序，防微秒级撞车导致 OFFSET 分页重复/漏数据） |
 
 **约束**（部分唯一）：
 
@@ -63,7 +65,9 @@ request = models.OneToOneField(
   "request_id": 3, "book": 5, "book_name": "三体",
   "requester": 2, "requester_name": "bob",
   "due_date": "2026-12-10", "message": "想借两周",
-  "status": "pending", "decided_at": null, "created_at": "..."
+  "status": "pending", "decided_at": null,
+  "decided_by": null, "decided_by_name": null, "reject_reason": "",
+  "created_at": "..."
 }
 ```
 
@@ -80,12 +84,12 @@ request = models.OneToOneField(
 ### 3.1 发起申请 `POST /borrow-request`
 
 - 请求体：`{ "book_id": 5, "due_date": "2026-12-10", "message": "想借两周" }`（`due_date`/`message` 可空）
-- 校验顺序（顺序即语义，先不可见后业务）：
-  1. 书对申请者**可见**（自己的书 或 他人的 public 书）：`get_object_or_404(Book, Q(owner=request.user) | Q(permission="public"), book_id=...)`，否则 `404`
-  2. 自己的书 → `400 {"detail": "不能申请借阅自己的图书"}`
-  3. 书在借（`borrow_status != available`）→ `400 {"detail": "该书当前已借出，暂不接受申请"}`（不做排队）
-  4. 已有同书 pending 申请 → `400 {"detail": "你已有一条待处理的申请，请等待处理"}`
-  5. 字段校验：`due_date` 早于今天 → 400 字段级；`message` 超 200 → 400 字段级
+- 校验顺序（字段格式最先，随后不可见先于业务）：
+  1. 字段级校验（`BorrowRequestCreateSerializer.is_valid`）：`book_id` 必填且为整数、`due_date` 早于今天、`message` 超 200 → 400 字段级
+  2. 书对申请者**可见**（自己的书 或 他人的 public 书）：`get_object_or_404(Book, Q(owner=request.user) | Q(permission="public"), book_id=...)`，否则 `404`（不泄露存在性）
+  3. 自己的书 → `400 {"detail": "不能申请借阅自己的图书"}`
+  4. 书在借（`borrow_status != available`）→ `400 {"detail": "该书当前已借出，暂不接受申请"}`（不做排队）
+  5. 已有同书 pending 申请 → `400 {"detail": "你已有一条待处理的申请，请等待处理"}`（应用层友好提示；DB 部分唯一约束兜底并发，`IntegrityError` 转译为同一 400）
 - 成功：`201` 返回 `BorrowRequestOut`（status=pending）
 
 ### 3.2 我发出的 `GET /borrow-request/sent`
@@ -100,15 +104,17 @@ request = models.OneToOneField(
 
 ### 3.4 批准 `POST /borrow-request/<request_id>/approve`
 
-- 成功：`200` 返回 `BorrowRequestOut`（status=approved）；完整事务时序见第 5 节
+- 成功：`200` 返回 `BorrowRequestOut`（status=approved, decided_at=now, decided_by=当前馆主）；完整事务时序见第 5 节
 - 错误：
   - 申请不存在 / 不是我的书 → `404`（`get_object_or_404(BorrowRequest, request_id=..., book__owner=request.user)`）
-  - 已处理过（重复批准/拒绝已 approved 或 rejected 的申请）→ `400 {"detail": "该申请已处理，不能重复操作"}`
+  - 不能批准自己的申请（防自批自借）→ `400 {"detail": "不能批准自己的借阅申请"}`
+  - 已处理过（重复批准/拒绝已 approved 或 rejected 的申请）→ `400 {"detail": "该申请已处理，不能重复操作"}`（CAS 二次校验，防并发重复操作）
   - 书已被借出（含并发穿透，`IntegrityError` 兜底转译）→ `400 {"detail": "该书已被借出，无法批准"}`
 
 ### 3.5 拒绝 `POST /borrow-request/<request_id>/reject`
 
-- 成功：`200` 返回 `BorrowRequestOut`（status=rejected, decided_at=now）；单行更新，无书状态变更、无事务包裹需求
+- 请求体：`{ "reject_reason": "已借给同事" }`（可选，留空表示不填理由）
+- 成功：`200` 返回 `BorrowRequestOut`（status=rejected, decided_at=now, decided_by=当前馆主）；单行 CAS 更新，无书状态变更、无事务包裹需求
 - 错误：同 3.4 的 404 与"已处理"400
 
 ## 4. 既有接口变更
@@ -141,20 +147,25 @@ request = models.OneToOneField(
 馆主 POST /borrow-request/<id>/approve
  │
  ├─ 1. get_object_or_404(BorrowRequest, request_id=…, book__owner=me)   → 不是我的书 404
- ├─ 2. request.status != pending                                        → 400 已处理
- ├─ 3. book.borrow_status != available                                  → 400 已被借出
+ ├─ 2. requester == me                                                  → 400 不能批准自己的申请
+ ├─ 3. request.status != pending                                        → 400 已处理
+ ├─ 4. book.borrow_status != available                                  → 400 已被借出
  │
- ├─ 4. transaction.atomic: ──────────────────────────────────────────
- │     4.1  request.status = approved, decided_at = now
- │     4.2  建 BorrowRecord(book, borrower_name=requester.username,
+ ├─ 5. transaction.atomic: ──────────────────────────────────────────
+ │     5.1  CAS：filter(pk=…, status=pending).update(status=approved,
+ │              decided_at=now, decided_by=me, updated_at=now)
+ │            updated == 0 → 400 已处理（并发下已被他人处理，不建记录）
+ │     5.2  建 BorrowRecord(book, borrower_name=requester.username,
  │                          due_date=request.due_date, request=request)
- │     4.3  book.borrow_status = borrowed
- │     4.4  同书其余 pending 申请 → 批量 update 为 rejected, decided_at = now
+ │     5.3  book.borrow_status = borrowed，手动刷新 updated_at 后
+ │            save(update_fields=[...])（update_fields 会跳过 auto_now）
+ │     5.4  同书其余 pending → 批量 update 为 rejected, decided_at=now,
+ │            decided_by 留空（= 系统自动拒绝，与手动拒绝可区分）
  │
- └─ 5. except IntegrityError → 400 "该书已被借出，无法批准"（并发兜底，与一期一致）
+ └─ 6. except IntegrityError → 400 "该书已被借出，无法批准"（并发兜底，与一期一致）
 ```
 
-**为什么批准后要自动拒绝其他 pending**：部分唯一约束保证一书同时仅一条在借——批准 A 之后，其余 pending 永远不可能再被批准。主动拒绝给每个申请者**确定的终态**，避免申请永久挂起；与约束在同一事务内，保证"批准 + 借出 + 其余拒绝"原子生效。
+**为什么批准后要自动拒绝其他 pending**：部分唯一约束只锁 `status=pending`——批准 A 之后，其余 pending 永远不可能再被批准；且若不把它们移出 pending，申请者会被旧申请永久卡住（无法重新申请）。主动拒绝给每个申请者**确定的终态**，`decided_by` 留空标记"系统自动拒绝"，与书主手动拒绝可区分；与约束在同一事务内，保证"批准 + 借出 + 其余拒绝"原子生效。
 
 **due_date 不在批准时复检**：申请挂了几天后日期可能已过期，馆主在明示日期的情况下仍批准，视为接受该日期（批准动作本身就是人工复核）。
 
@@ -166,6 +177,7 @@ request = models.OneToOneField(
 | 申请自己的书 | 400 | `{"detail": "不能申请借阅自己的图书"}` |
 | 书在借时申请 | 400 | `{"detail": "该书当前已借出，暂不接受申请"}` |
 | 重复 pending 申请 | 400 | `{"detail": "你已有一条待处理的申请，请等待处理"}` |
+| 批准自己的申请 | 400 | `{"detail": "不能批准自己的借阅申请"}` |
 | 重复处理已决申请 | 400 | `{"detail": "该申请已处理，不能重复操作"}` |
 | 批准时书已被借出（含并发） | 400 | `{"detail": "该书已被借出，无法批准"}` |
 | scope/status 参数非法 | 400 | `{"detail": "..."}` |
@@ -176,4 +188,4 @@ request = models.OneToOneField(
 1. 不带 `scope` 的所有既有请求，行为与 v0.1.0 完全一致。
 2. `POST /borrow` 手工登记路径**保留**（借给现实中的朋友、非系统用户的场景）。
 3. `BorrowRecord` 仅新增可空关联列：无约束变更、无存量回填，纯增量迁移。
-4. 一期 89 个测试**零修改**应全绿——任何失败即回归，修复实现而不是改测试。
+4. 一期测试除 `test_books.py` 的可见性用例需按新契约调整前提（他人 public 书现在可读，原 404 断言改用 private 书）外，其余**零修改**应全绿；二期新增 `test_borrow_request.py` 覆盖审批流全路径。任何非预期失败即回归，修复实现而不是改测试。
