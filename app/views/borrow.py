@@ -22,8 +22,9 @@ class BorrowListCreateView(APIView):
 
     @extend_schema(
         summary="查询借阅记录列表",
-        description="返回当前用户所有图书的借阅记录，可按状态过滤",
+        description="scope=outgoing（默认）=我的书被借出的记录；scope=incoming=我借入的记录。可按状态过滤。",
         parameters=[
+            OpenApiParameter(name="scope", description="outgoing=我借出的（默认）/ incoming=我借入的", required=False, type=str),
             OpenApiParameter(name="status", description="borrowing=借出中 / returned=已归还，不传返回全部", required=False, type=str),
             OpenApiParameter(name="page", description="页码，默认1", required=False, type=int),
             OpenApiParameter(name="page_size", description="每页数量，默认10，最大50", required=False, type=int),
@@ -37,9 +38,20 @@ class BorrowListCreateView(APIView):
         except ValueError:
             return Response({"detail": "page 和 page_size 参数必须是正整数"}, status=status.HTTP_400_BAD_REQUEST)
 
+        scope = request.query_params.get("scope", "outgoing")
+        if scope == "outgoing":
+            # 默认：我的书被借出的记录（一期行为不变）
+            queryset = BorrowRecord.objects.filter(book__owner=request.user)
+        elif scope == "incoming":
+            # 我通过审批流借入的记录：request 关联非空且申请人是我；
+            # 一期手工登记的记录没有 request，自然被排除（其 borrower_name 是自由文本，无法可靠反查）
+            queryset = BorrowRecord.objects.filter(request__requester=request.user)
+        else:
+            return Response({"detail": "scope 参数只支持 outgoing / incoming"}, status=status.HTTP_400_BAD_REQUEST)
+
         # 借阅记录通过 book 外键跨表反查 owner（book__owner 跨表归属校验）
         # select_related 预加载 book：序列化 book 外键和 book_name 时不触发 N+1 查询
-        queryset = BorrowRecord.objects.filter(book__owner=request.user).select_related("book")
+        queryset = queryset.select_related("book")
         status_filter = request.query_params.get("status")
         if status_filter:
             if status_filter == "borrowing":
@@ -80,8 +92,10 @@ class BorrowListCreateView(APIView):
                     borrower_name=data["borrower_name"],
                     due_date=data.get("due_date"),
                 )
+                # update_fields 会跳过 auto_now，需手动刷新 updated_at（借出是实质变更）
                 book.borrow_status = "borrowed"
-                book.save(update_fields=["borrow_status"])
+                book.updated_at = timezone.now()
+                book.save(update_fields=["borrow_status", "updated_at"])
         except IntegrityError:
             # 数据库唯一约束兜底：并发场景下视图校验可能同时通过，约束保证数据不脏
             return Response({"detail": "该书已借出，不能重复借出"}, status=status.HTTP_400_BAD_REQUEST)
@@ -107,6 +121,8 @@ class BorrowReturnView(APIView):
             record.return_date = timezone.localdate()
             record.save(update_fields=["return_date"])
             book = record.book
+            # update_fields 会跳过 auto_now，需手动刷新 updated_at（归还是实质变更）
             book.borrow_status = "available"
-            book.save(update_fields=["borrow_status"])
+            book.updated_at = timezone.now()
+            book.save(update_fields=["borrow_status", "updated_at"])
         return Response(BorrowOutSerializer(record).data, status=status.HTTP_200_OK)

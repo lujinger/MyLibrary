@@ -1,12 +1,22 @@
 from django.db import models
 
 from app.models.book import Book
+from app.models.borrow_request import BorrowRequest
 
 class BorrowRecord(models.Model):
     """借阅记录：一次借出 = 一条记录，归还只更新 return_date"""
 
     record_id = models.AutoField(primary_key=True, verbose_name="借阅记录ID")
     book = models.ForeignKey(Book, on_delete=models.CASCADE, related_name="borrow_records", verbose_name="借阅图书")
+    # 来源申请：手工登记的记录没有申请（NULL）；申请行被清理时借阅事实保留
+    request = models.OneToOneField(
+        BorrowRequest,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="borrow_record",
+        verbose_name="来源申请",
+    )
     borrower_name = models.CharField(max_length=50, verbose_name="借阅人")
     borrow_date = models.DateField(auto_now_add=True, verbose_name="借出日期")
     due_date = models.DateField(null=True, blank=True, verbose_name="约定归还日期")
