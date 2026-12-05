@@ -129,7 +129,6 @@ class BookListAPITests(BookAPITestBase):
         self.assertEqual(resp.data['page_size'], 50)
         self.assertEqual(len(resp.data['items']), 50)
 
-
 class BookDetailAPITests(BookAPITestBase):
     """图书详情 + IDOR 防护"""
 
@@ -137,7 +136,9 @@ class BookDetailAPITests(BookAPITestBase):
         super().setUp()
         self.book_a_id = self.create_book().data['book_id']
         self.auth_as(self.user_b)
-        self.book_b_id = self.create_book(book_name='bob的私有书').data['book_id']
+        # 二期：book_b 设为 private，断言其对他人不可见（404 不泄露存在性）；
+        # public 书的可读行为由 test_get_others_public_book_returns_200 单独覆盖。
+        self.book_b_id = self.create_book(book_name='bob的私有书', permission='private').data['book_id']
         self.auth_as(self.user_a)
 
     def test_get_own_book_returns_200(self):
@@ -161,6 +162,16 @@ class BookDetailAPITests(BookAPITestBase):
         self.assertEqual(resp_other.status_code, status.HTTP_404_NOT_FOUND)
         self.assertEqual(resp_missing.status_code, status.HTTP_404_NOT_FOUND)
         self.assertEqual(resp_other.data, resp_missing.data)
+
+    def test_get_others_public_book_returns_200(self):
+        # 二期：他人的 public 书允许只读浏览；写操作仍 404，见 BookUpdateAPITests / BookDeleteAPITests
+        self.auth_as(self.user_b)
+        public_book_id = self.create_book(book_name='bob的公开书', permission='public').data['book_id']
+        self.auth_as(self.user_a)
+        resp = self.client.get(reverse('book-detail', args=[public_book_id]))
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data['book_id'], public_book_id)
+        self.assertEqual(resp.data['book_name'], 'bob的公开书')
 
 class BookUpdateAPITests(BookAPITestBase):
     """更新图书：PATCH 部分更新 / PUT 全量更新 / 越权防护"""

@@ -18,17 +18,18 @@ from app.serializers.book import (
 )
 
 class BookListView(APIView):
-    """我的图书列表 + 新增图书"""
+    """图书列表（我的 / 公开） + 新增图书"""
 
     permission_classes = [IsAuthenticated]
     serializer_class = BookCreateSerializer
 
     @extend_schema(
-        summary="查询我的图书列表",
-        description="按书名/作者模糊搜索，分页返回当前登录用户创建的图书",
+        summary="查询图书列表",
+        description="默认返回当前用户的图书；scope=public 返回他人的公开图书。支持按书名/作者模糊搜索与分页。",
         parameters=[
             OpenApiParameter(name='keyword', description='搜索关键词（匹配书名或作者）', required=False, type=str),
-            OpenApiParameter(name='library_id', description='按图书馆过滤', required=False, type=int),
+            OpenApiParameter(name='library_id', description='按图书馆过滤（仅默认 scope 生效）', required=False, type=int),
+            OpenApiParameter(name='scope', description='不传=我的图书；public=他人的公开图书', required=False, type=str),
             OpenApiParameter(name='page', description='页码，默认1', required=False, type=int),
             OpenApiParameter(name='page_size', description='每页数量，默认10，最大50', required=False, type=int),
         ],
@@ -42,10 +43,19 @@ class BookListView(APIView):
         except ValueError:
             return Response({'detail': 'page 和 page_size 参数必须是正整数'}, status=status.HTTP_400_BAD_REQUEST)
 
-        # 数据隔离：只查询当前登录用户的图书
-        queryset = Book.objects.filter(owner=request.user)
+        scope = request.query_params.get('scope')
+        if scope is None or scope == '':
+            # 默认：只返回当前登录用户的图书（一期行为不变）
+            queryset = Book.objects.filter(owner=request.user)
+        elif scope == 'public':
+            # 他人的公开图书：自己的书走默认列表，避免重复
+            queryset = Book.objects.filter(Q(permission='public') & ~Q(owner=request.user))
+        else:
+            return Response({'detail': 'scope 参数只支持 public'}, status=status.HTTP_400_BAD_REQUEST)
+
+        # library_id 仅在默认 scope 下有意义：公开浏览时不知道他人的馆 ID
         library_id = request.query_params.get('library_id')
-        if library_id:
+        if library_id and (scope is None or scope == ''):
             try:
                 queryset = queryset.filter(library_id=int(library_id))
             except ValueError:
@@ -88,19 +98,31 @@ class BookListView(APIView):
         return get_object_or_404(Library, owner=request.user, is_default=True)
 
 class BookDetailView(APIView):
-    """图书详情 / 更新 / 删除"""
+    """图书详情（含他人公开书只读浏览）/ 更新 / 删除"""
 
-    permission_classes = [IsAuthenticated, IsOwner]
     serializer_class = BookUpdateSerializer
 
+    def get_permissions(self):
+        # GET 允许浏览他人的公开书（仅 IsAuthenticated）；写操作仍要求属主（IsOwner）
+        if self.request.method == 'GET':
+            return [IsAuthenticated()]
+        return [IsAuthenticated(), IsOwner()]
+
     def get_object(self, book_id: int) -> Book:
-        # 查询时直接带上 owner 条件：书不存在 / 属于他人 → 均返回 404，
-        # 避免 403 泄露 book_id 是否真实存在（IDOR 信息泄露）。
+        # 写操作：书不存在 / 属于他人 → 均 404（IDOR 信息泄露防护）
         return get_object_or_404(Book, book_id=book_id, owner=self.request.user)
+
+    def _get_visible_book(self, book_id: int) -> Book:
+        # 读操作：自己的书 或 他人的公开书可见；他人的 private / friends_only 一律 404
+        return get_object_or_404(
+            Book,
+            Q(owner=self.request.user) | Q(permission='public'),
+            book_id=book_id,
+        )
 
     @extend_schema(summary="查询图书详情", responses=BookOutSerializer)
     def get(self, request, book_id: int):
-        book = self.get_object(book_id)
+        book = self._get_visible_book(book_id)
         return Response(BookOutSerializer(book).data, status=status.HTTP_200_OK)
 
     @extend_schema(summary="全量更新图书", request=BookUpdateSerializer, responses=BookOutSerializer)
