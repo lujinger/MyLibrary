@@ -2,6 +2,7 @@ from django.db import models
 
 from app.models.book import Book
 from app.models.borrow_request import BorrowRequest
+from app.models.user import User
 
 class BorrowRecord(models.Model):
     """借阅记录：一次借出 = 一条记录，归还只更新 return_date"""
@@ -18,6 +19,16 @@ class BorrowRecord(models.Model):
         verbose_name="来源申请",
     )
     borrower_name = models.CharField(max_length=50, verbose_name="借阅人")
+    # 借阅人（系统用户引用）：审批流产生的记录写入；手工登记留 NULL。
+    # 与 borrower_name 并存：borrower 是当前引用（注销走 SET_NULL），borrower_name 是借出时名字快照（审计不丢）
+    borrower = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="borrowed_records",
+        verbose_name="借阅人（系统用户）",
+    )
     borrow_date = models.DateField(auto_now_add=True, verbose_name="借出日期")
     due_date = models.DateField(null=True, blank=True, verbose_name="约定归还日期")
     return_date = models.DateField(null=True, blank=True, verbose_name="实际归还日期")
