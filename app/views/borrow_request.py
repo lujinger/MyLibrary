@@ -15,17 +15,10 @@ from app.serializers.borrow_request import (
     BorrowRequestOutSerializer,
     BorrowRequestListOutSerializer,
 )
+from app.utils import get_visible_book, parse_page
 
 # 从模型 STATUS_CHOICES 派生合法状态集，杜绝与模型定义重复硬编码（模型加状态时这里自动同步）
 _VALID_STATUSES = {choice[0] for choice in BorrowRequest.STATUS_CHOICES}
-
-def _parse_page(request):
-    try:
-        page = max(int(request.query_params.get("page", 1)), 1)
-        page_size = min(max(int(request.query_params.get("page_size", 10)), 1), 50)
-    except ValueError:
-        return None, None
-    return page, page_size
 
 def _apply_status_filter(request, queryset):
     status_filter = request.query_params.get("status")
@@ -43,7 +36,7 @@ class BorrowRequestCreateView(APIView):
 
     @extend_schema(
         summary="发起借阅申请",
-        description="书须对申请者可见；自己的书、在借的书、已有pending申请均返回400",
+        description="书须对申请者可见（自己/public/好友的friends_only）；自己的书、在借的书、已有pending申请均返回400",
         request=BorrowRequestCreateSerializer, responses=BorrowRequestOutSerializer,
     )
     def post(self, request):
@@ -54,7 +47,8 @@ class BorrowRequestCreateView(APIView):
         book_id = data["book_id"]
 
         # 校验顺序即契约语义：先可见性（404 不泄露存在性），后业务规则（400 说明原因）
-        book = get_object_or_404(Book, Q(owner=request.user) | Q(permission="public"), book_id=book_id)
+        # 三档可见性：自己 / public / 好友的 friends_only（与 GET /book/<id> 共用同一函数）
+        book = get_visible_book(request.user, book_id)
         if book.owner_id == request.user.pk:
             return Response({"detail": "不能申请借阅自己的图书"}, status=status.HTTP_400_BAD_REQUEST)
         if book.borrow_status != "available":
@@ -81,14 +75,14 @@ class _BaseBorrowRequestListView(APIView):
     @extend_schema(
         summary="借阅申请列表",
         parameters=[
-            OpenApiParameter(name="status", description="pending/approved/rejected，不传返回全部", required=False, type=str),
+            OpenApiParameter(name="status", description="pending/approved/rejected/cancelled，不传返回全部", required=False, type=str),
             OpenApiParameter(name="page", description="页码，默认1", required=False, type=int),
             OpenApiParameter(name="page_size", description="每页数量，默认10，最大50", required=False, type=int),
         ],
         responses=BorrowRequestListOutSerializer,
     )
     def get(self, request):
-        page, page_size = _parse_page(request)
+        page, page_size = parse_page(request)
         if page is None:
             return Response({"detail": "page 和 page_size 参数必须是正整数"}, status=status.HTTP_400_BAD_REQUEST)
         # select_related 预加载 book/requester：序列化 book_name、requester_name 不触发 N+1
@@ -154,10 +148,12 @@ class BorrowRequestApproveView(APIView):
                     # 并发下已被其他请求处理
                     return Response({"detail": "该申请已处理，不能重复操作"}, status=status.HTTP_400_BAD_REQUEST)
 
-                # borrower_name 取申请人用户名（申请人是系统用户，与一期手工登记的自由文本不同）
+                # borrower_name 取申请人用户名（历史快照，审计不丢）；
+                # borrower 写申请人引用（三期新增，scope=incoming 用它一层查询）
                 BorrowRecord.objects.create(
                     book=book,
                     borrower_name=borrow_request.requester.username,
+                    borrower=borrow_request.requester,
                     due_date=borrow_request.due_date,
                     request=borrow_request,
                 )
@@ -212,5 +208,34 @@ class BorrowRequestRejectView(APIView):
         )
         if updated == 0:
             return Response({"detail": "该申请已处理，不能重复操作"}, status=status.HTTP_400_BAD_REQUEST)
+        borrow_request.refresh_from_db()
+        return Response(BorrowRequestOutSerializer(borrow_request).data, status=status.HTTP_200_OK)
+
+class BorrowRequestCancelView(APIView):
+    """撤回借阅申请：仅申请人，CAS（Review item 19③）"""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(summary="撤回借阅申请", request=None, responses=BorrowRequestOutSerializer)
+    def post(self, request, request_id: int):
+        # requester=me 归属条件：申请不存在 / 不是我的申请 → 统一 404（IDOR 防护）
+        borrow_request = get_object_or_404(
+            BorrowRequest, request_id=request_id, requester=request.user,
+        )
+        if borrow_request.status != BorrowRequest.STATUS_PENDING:
+            return Response({"detail": "该申请已处理，不能撤回"}, status=status.HTTP_400_BAD_REQUEST)
+
+        # CAS：撤回是申请人自己处理自己的申请，decided_by 设为申请人（与自动批量拒绝的 NULL 可区分）
+        updated = BorrowRequest.objects.filter(
+            pk=borrow_request.pk, requester=request.user, status=BorrowRequest.STATUS_PENDING
+        ).update(
+            status=BorrowRequest.STATUS_CANCELLED,
+            decided_at=timezone.now(),
+            decided_by=request.user,
+            updated_at=timezone.now(),
+        )
+        if updated == 0:
+            return Response({"detail": "该申请已处理，不能撤回"}, status=status.HTTP_400_BAD_REQUEST)
+        # 不生成借阅记录、不改书状态：撤回是申请人主动放弃，书主无需操作
         borrow_request.refresh_from_db()
         return Response(BorrowRequestOutSerializer(borrow_request).data, status=status.HTTP_200_OK)
