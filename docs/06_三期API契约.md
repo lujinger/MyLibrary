@@ -46,11 +46,11 @@ models.UniqueConstraint(
 )
 # CheckConstraint：status != pending 时 decided_at 必须非空；status == pending 时必须为空（纵深防御）
 models.CheckConstraint(
-    check=~models.Q(status="pending") & models.Q(decided_at__isnull=False),
+    check=models.Q(status="pending") | models.Q(decided_at__isnull=False),
     name="fr_decided_at_set_when_resolved",
 ),
 models.CheckConstraint(
-    check=models.Q(status="pending") & models.Q(decided_at__isnull=True),
+    check=~models.Q(status="pending") | models.Q(decided_at__isnull=True),
     name="fr_decided_at_null_when_pending",
 ),
 ```
@@ -104,11 +104,11 @@ STATUS_CHOICES = [
 
 ```python
 models.CheckConstraint(
-    check=~models.Q(status="pending") & models.Q(decided_at__isnull=False),
+    check=models.Q(status="pending") | models.Q(decided_at__isnull=False),
     name="br_decided_at_set_when_resolved",
 ),
 models.CheckConstraint(
-    check=models.Q(status="pending") & models.Q(decided_at__isnull=True),
+    check=~models.Q(status="pending") | models.Q(decided_at__isnull=True),
     name="br_decided_at_null_when_pending",
 ),
 ```
