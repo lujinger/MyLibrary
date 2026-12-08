@@ -42,14 +42,15 @@ class FriendRequest(models.Model):
                 condition=models.Q(status='pending'),
                 name='unique_pending_friend_request',
             ),
-            # 纵深防御：非 pending 必有 decided_at / pending 必无 decided_at
-            # （视图层已用 update_fields 一起写保证同步；CHECK 需在生产 MySQL 验证生效）
+            # 纵深防御（正确蕴含式：P→Q ≡ ¬P∨Q）
+            # 非 pending → decided_at 必非空：pending 行豁免（Q(pending) 为真即放行）
             models.CheckConstraint(
-                check=~models.Q(status='pending') & models.Q(decided_at__isnull=False),
+                check=models.Q(status='pending') | models.Q(decided_at__isnull=False),
                 name='fr_decided_at_set_when_resolved',
             ),
+            # pending → decided_at 必为空：非 pending 行豁免
             models.CheckConstraint(
-                check=models.Q(status='pending') & models.Q(decided_at__isnull=True),
+                check=~models.Q(status='pending') | models.Q(decided_at__isnull=True),
                 name='fr_decided_at_null_when_pending',
             ),
         ]
