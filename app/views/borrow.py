@@ -43,9 +43,9 @@ class BorrowListCreateView(APIView):
             # 默认：我的书被借出的记录（一期行为不变）
             queryset = BorrowRecord.objects.filter(book__owner=request.user)
         elif scope == "incoming":
-            # 我通过审批流借入的记录：request 关联非空且申请人是我；
-            # 一期手工登记的记录没有 request，自然被排除（其 borrower_name 是自由文本，无法可靠反查）
-            queryset = BorrowRecord.objects.filter(request__requester=request.user)
+            # 三期：直接用 borrower 外键一层查询（替代二期 request__requester 跨两层 JOIN）。
+            # 一期手工登记的记录 borrower=NULL，天然被排除；存量审批流记录已由 0009 迁移回填 borrower。
+            queryset = BorrowRecord.objects.filter(borrower=request.user)
         else:
             return Response({"detail": "scope 参数只支持 outgoing / incoming"}, status=status.HTTP_400_BAD_REQUEST)
 
