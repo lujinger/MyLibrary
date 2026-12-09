@@ -40,3 +40,19 @@ def parse_page(request):
     except ValueError:
         return None, None
     return page, page_size
+
+def order_with_tiebreaker(queryset, ordering, allowed, default_field, pk_field):
+    """白名单排序 + 主键稳定分页键。
+
+    - ordering 为 None/空：用 default_field，保持接口默认排序行为不变
+    - ordering 在白名单内：映射到预定义 ORM 字段（绝不能把用户输入直接拼进 order_by，防注入）
+    - ordering 非法：返回 None，调用方转 400
+    - 无论哪种情况，末尾追加 pk_field 升序作为 tiebreaker，
+      避免微秒级时间戳撞车导致 OFFSET 分页重复/漏数据
+    """
+    if ordering:
+        field = allowed.get(ordering)
+        if field is None:
+            return None
+        return queryset.order_by(field, pk_field)
+    return queryset.order_by(default_field, pk_field)

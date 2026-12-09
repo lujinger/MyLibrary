@@ -11,6 +11,7 @@ from app.views.friend import (
     FriendRequestAcceptView, FriendRequestRejectView, FriendRequestCancelView,
     FriendListView, FriendDeleteView,
 )
+from app.views.stats import StatsOverviewView
 
 __all__ = ["RegisterView", "LoginView", "MeView", "BookListView", "BookDetailView",
            "LibraryListView", "LibraryDetailView", "LibraryBookActionView",
@@ -19,4 +20,4 @@ __all__ = ["RegisterView", "LoginView", "MeView", "BookListView", "BookDetailVie
            "BorrowRequestApproveView", "BorrowRequestRejectView", "BorrowRequestCancelView",
            "FriendRequestCreateView", "FriendRequestSentListView", "FriendRequestReceivedListView",
            "FriendRequestAcceptView", "FriendRequestRejectView", "FriendRequestCancelView",
-           "FriendListView", "FriendDeleteView"]
+           "FriendListView", "FriendDeleteView", "StatsOverviewView"]

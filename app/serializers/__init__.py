@@ -1,8 +1,7 @@
 from app.serializers.user import UserRegisterSerializer, UserLoginSerializer, UserOutSerializer
 from app.serializers.book import BookCreateSerializer, BookUpdateSerializer, BookOutSerializer, BookListOutSerializer
 from app.serializers.library import LibraryCreateSerializer, LibraryUpdateSerializer, LibraryOutSerializer, LibraryDetailOutSerializer, LibraryAddBooksSerializer
-
-
+from app.serializers.stats import StatsOverviewOutSerializer
 
 __all__ = [
     "UserRegisterSerializer",
@@ -16,5 +15,6 @@ __all__ = [
     "LibraryUpdateSerializer",
     "LibraryOutSerializer",
     "LibraryDetailOutSerializer",
-    "LibraryAddBooksSerializer"
+    "LibraryAddBooksSerializer",
+    "StatsOverviewOutSerializer"
 ]
