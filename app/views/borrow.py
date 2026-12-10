@@ -14,6 +14,7 @@ from app.serializers.borrow import (
     BorrowOutSerializer,
     BorrowListOutSerializer,
 )
+from app.utils import order_with_tiebreaker
 
 class BorrowListCreateView(APIView):
     """借阅记录列表 + 借出图书"""
@@ -22,10 +23,11 @@ class BorrowListCreateView(APIView):
 
     @extend_schema(
         summary="查询借阅记录列表",
-        description="scope=outgoing（默认）=我的书被借出的记录；scope=incoming=我借入的记录。可按状态过滤。",
+        description="scope=outgoing（默认）=我的书被借出的记录；scope=incoming=我借入的记录。可按状态过滤与排序。",
         parameters=[
             OpenApiParameter(name="scope", description="outgoing=我借出的（默认）/ incoming=我借入的", required=False, type=str),
             OpenApiParameter(name="status", description="borrowing=借出中 / returned=已归还，不传返回全部", required=False, type=str),
+            OpenApiParameter(name="ordering", description="排序：borrow_date/return_date，前缀 - 降序", required=False, type=str),
             OpenApiParameter(name="page", description="页码，默认1", required=False, type=int),
             OpenApiParameter(name="page_size", description="每页数量，默认10，最大50", required=False, type=int),
         ],
@@ -60,6 +62,19 @@ class BorrowListCreateView(APIView):
                 queryset = queryset.filter(return_date__isnull=False)
             else:
                 return Response({"detail": "status 参数只支持 borrowing / returned"}, status=status.HTTP_400_BAD_REQUEST)
+
+        # 排序白名单防注入；末尾追加 record_id 保证 OFFSET 分页稳定
+        ordering = request.query_params.get("ordering")
+        queryset = order_with_tiebreaker(
+            queryset, ordering,
+            allowed={
+                "borrow_date": "borrow_date", "-borrow_date": "-borrow_date",
+                "return_date": "return_date", "-return_date": "-return_date",
+            },
+            default_field="-created_at", pk_field="record_id",
+        )
+        if queryset is None:
+            return Response({"detail": "ordering 参数不合法，仅支持 borrow_date/return_date（可加 - 前缀降序）"}, status=status.HTTP_400_BAD_REQUEST)
 
         # items 传原始 queryset 切片，由 BorrowListOutSerializer 统一序列化。
         # 不能先 .data 再放进去——那会把 list[dict] 二次序列化，外键字段拿到 int 触发 "'int' object has no attribute 'pk'"。

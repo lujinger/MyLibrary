@@ -9,6 +9,7 @@ from app.views import (
     FriendRequestCreateView, FriendRequestSentListView, FriendRequestReceivedListView,
     FriendRequestAcceptView, FriendRequestRejectView, FriendRequestCancelView,
     FriendListView, FriendDeleteView,
+    StatsOverviewView,
 )
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
@@ -43,6 +44,8 @@ urlpatterns = [
     path("friend-request/<int:request_id>/cancel", FriendRequestCancelView.as_view(), name="friend-request-cancel"),
     path("friend", FriendListView.as_view(), name="friend-list"),
     path("friend/<int:user_id>", FriendDeleteView.as_view(), name="friend-delete"),
+    # 概览统计（三期可选 v0.3.1）
+    path("stats/overview", StatsOverviewView.as_view(), name="stats-overview"),
     # API 文档
     path("schema", SpectacularAPIView.as_view(), name="schema"),
     path("docs", SpectacularSwaggerView.as_view(url_name="schema"), name="swagger-ui")
