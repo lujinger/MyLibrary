@@ -5,7 +5,11 @@ from app.views import (
     LibraryListView, LibraryDetailView, LibraryBookActionView,
     BorrowListCreateView, BorrowReturnView,
     BorrowRequestCreateView, BorrowRequestSentListView, BorrowRequestReceivedListView,
-    BorrowRequestApproveView, BorrowRequestRejectView,
+    BorrowRequestApproveView, BorrowRequestRejectView, BorrowRequestCancelView,
+    FriendRequestCreateView, FriendRequestSentListView, FriendRequestReceivedListView,
+    FriendRequestAcceptView, FriendRequestRejectView, FriendRequestCancelView,
+    FriendListView, FriendDeleteView,
+    StatsOverviewView,
 )
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
@@ -30,6 +34,18 @@ urlpatterns = [
     path("borrow-request/received", BorrowRequestReceivedListView.as_view(), name="borrow-request-received"),
     path("borrow-request/<int:request_id>/approve", BorrowRequestApproveView.as_view(), name="borrow-request-approve"),
     path("borrow-request/<int:request_id>/reject", BorrowRequestRejectView.as_view(), name="borrow-request-reject"),
+    path("borrow-request/<int:request_id>/cancel", BorrowRequestCancelView.as_view(), name="borrow-request-cancel"),
+    # 好友体系（三期）
+    path("friend-request", FriendRequestCreateView.as_view(), name="friend-request-create"),
+    path("friend-request/sent", FriendRequestSentListView.as_view(), name="friend-request-sent"),
+    path("friend-request/received", FriendRequestReceivedListView.as_view(), name="friend-request-received"),
+    path("friend-request/<int:request_id>/accept", FriendRequestAcceptView.as_view(), name="friend-request-accept"),
+    path("friend-request/<int:request_id>/reject", FriendRequestRejectView.as_view(), name="friend-request-reject"),
+    path("friend-request/<int:request_id>/cancel", FriendRequestCancelView.as_view(), name="friend-request-cancel"),
+    path("friend", FriendListView.as_view(), name="friend-list"),
+    path("friend/<int:user_id>", FriendDeleteView.as_view(), name="friend-delete"),
+    # 概览统计（三期可选 v0.3.1）
+    path("stats/overview", StatsOverviewView.as_view(), name="stats-overview"),
     # API 文档
     path("schema", SpectacularAPIView.as_view(), name="schema"),
     path("docs", SpectacularSwaggerView.as_view(url_name="schema"), name="swagger-ui")

@@ -9,10 +9,12 @@ class BorrowRequest(models.Model):
     STATUS_PENDING = 'pending'
     STATUS_APPROVED = 'approved'
     STATUS_REJECTED = 'rejected'
+    STATUS_CANCELLED = 'cancelled'
     STATUS_CHOICES = [
         (STATUS_PENDING, '待处理'),
         (STATUS_APPROVED, '已批准'),
         (STATUS_REJECTED, '已拒绝'),
+        (STATUS_CANCELLED, '已撤回'),
     ]
 
     request_id = models.AutoField(primary_key=True, verbose_name='申请ID')
@@ -24,7 +26,7 @@ class BorrowRequest(models.Model):
     # 审批结果无法从任何底层数据派生，故必须落库；max_length 留 20 余量给未来状态（cancelled/auto_expired）
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_PENDING, verbose_name='申请状态')
     decided_at = models.DateTimeField(null=True, blank=True, verbose_name='处理时间')
-    # 谁处理的：非空=书主手动批准/拒绝；空=批准时被系统自动拒绝（区分两种来源）
+    # 谁处理的：非空=书主手动批准/拒绝 或 申请人撤回；空=批准时被系统自动拒绝（区分三种来源）
     decided_by = models.ForeignKey(
         User, null=True, blank=True, on_delete=models.SET_NULL,
         related_name='decided_borrow_requests', verbose_name='处理人',
@@ -46,6 +48,17 @@ class BorrowRequest(models.Model):
                 fields=['book', 'requester'],
                 condition=models.Q(status='pending'),
                 name='unique_pending_request_per_book_requester',
+            ),
+            # 纵深防御（正确蕴含式：P→Q ≡ ¬P∨Q）
+            # 非 pending → decided_at 必非空：pending 行豁免（Q(pending) 为真即放行）
+            models.CheckConstraint(
+                check=models.Q(status='pending') | models.Q(decided_at__isnull=False),
+                name='br_decided_at_set_when_resolved',
+            ),
+            # pending → decided_at 必为空：非 pending 行豁免
+            models.CheckConstraint(
+                check=~models.Q(status='pending') | models.Q(decided_at__isnull=True),
+                name='br_decided_at_null_when_pending',
             ),
         ]
 
