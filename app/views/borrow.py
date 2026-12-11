@@ -88,7 +88,7 @@ class BorrowListCreateView(APIView):
 
     @extend_schema(
         summary="借出图书",
-        description="登记借阅记录并把图书状态置为已借出；书不存在/不属于你返回404，书已借出返回400",
+        description="登记借阅记录；书不存在/不属于你返回404，书已借出返回400。借阅状态由未归还记录派生，不再写 Book 字段",
         request=BorrowCreateSerializer,
         responses=BorrowOutSerializer,
     )
@@ -96,23 +96,25 @@ class BorrowListCreateView(APIView):
         serializer = BorrowCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        # 带 owner 条件查询：别人的书 -> 统一 404（IDOR 防护）；注意 Book 的 PK 字段名是 book_id 不是 id
-        book = get_object_or_404(Book, book_id=data["book_id"], owner=request.user)
-        if book.borrow_status != "available":
-            return Response({"detail": "该书已借出，不能重复借出"}, status=status.HTTP_400_BAD_REQUEST)
         try:
             with transaction.atomic():
+                # 行锁书 + 事务内派生复查，替代旧的"读 borrow_status 字段 + 写字段"：
+                # 消除 TOCTOU 竞态，状态唯一事实源是未归还的 BorrowRecord。
+                # select_for_update 在 MySQL InnoDB 生效；SQLite 不支持会被 Django 忽略（单线程测试不受影响）。
+                book = get_object_or_404(
+                    Book.objects.select_for_update(),
+                    book_id=data["book_id"], owner=request.user,
+                )
+                if BorrowRecord.objects.filter(book=book, return_date__isnull=True).exists():
+                    return Response({"detail": "该书已借出，不能重复借出"}, status=status.HTTP_400_BAD_REQUEST)
                 record = BorrowRecord.objects.create(
                     book=book,
                     borrower_name=data["borrower_name"],
                     due_date=data.get("due_date"),
                 )
-                # update_fields 会跳过 auto_now，需手动刷新 updated_at（借出是实质变更）
-                book.borrow_status = "borrowed"
-                book.updated_at = timezone.now()
-                book.save(update_fields=["borrow_status", "updated_at"])
+                # 不再写 book.borrow_status：状态由记录派生，借出即自动 borrowed
         except IntegrityError:
-            # 数据库唯一约束兜底：并发场景下视图校验可能同时通过，约束保证数据不脏
+            # DB 部分唯一约束兜底并发穿透（SQLite 生效；MySQL 以行锁为主防线）
             return Response({"detail": "该书已借出，不能重复借出"}, status=status.HTTP_400_BAD_REQUEST)
         return Response(BorrowOutSerializer(record).data, status=status.HTTP_201_CREATED)
 
@@ -123,21 +125,21 @@ class BorrowReturnView(APIView):
 
     @extend_schema(
         summary="归还图书",
-        description="登记归还日期并把图书状态恢复为可借；记录不存在/不属于你返回404，已归还过返回400",
+        description="登记归还日期；记录不存在/不属于你返回404，已归还过返回400。借阅状态由未归还记录派生，不再写 Book 字段",
         request=None,
         responses=BorrowOutSerializer,
     )
     def post(self, request, record_id: int):
-        # book__owner 跨表条件：记录不存在 / 书不是我的 -> 统一 404（IDOR 防护）
-        record = get_object_or_404(BorrowRecord, record_id=record_id, book__owner=request.user)
-        if record.return_date:
-            return Response({"detail": "该书已归还，不能重复归还"}, status=status.HTTP_400_BAD_REQUEST)
         with transaction.atomic():
+            # 行锁记录：事务内复查 return_date，防止并发重复归还；
+            # book__owner 跨表条件保留 IDOR 防护（记录不存在 / 书不是我的 → 404）
+            record = get_object_or_404(
+                BorrowRecord.objects.select_for_update(),
+                record_id=record_id, book__owner=request.user,
+            )
+            if record.return_date:
+                return Response({"detail": "该书已归还，不能重复归还"}, status=status.HTTP_400_BAD_REQUEST)
             record.return_date = timezone.localdate()
             record.save(update_fields=["return_date"])
-            book = record.book
-            # update_fields 会跳过 auto_now，需手动刷新 updated_at（归还是实质变更）
-            book.borrow_status = "available"
-            book.updated_at = timezone.now()
-            book.save(update_fields=["borrow_status", "updated_at"])
+            # 不再写 book.borrow_status：记录一旦归还，派生状态自动恢复 available
         return Response(BorrowOutSerializer(record).data, status=status.HTTP_200_OK)

@@ -10,6 +10,7 @@ from rest_framework.views import APIView
 from app.models.book import Book
 from app.models.library import Library
 from app.serializers.book import BookOutSerializer
+from app.utils import with_active_borrow
 from app.serializers.library import (
     LibraryCreateSerializer,
     LibraryUpdateSerializer,
@@ -66,10 +67,14 @@ class LibraryDetailView(APIView):
     )
     def get(self, request, library_id: int):
         library = self.get_object(library_id)
-        books = Book.objects.filter(owner=request.user, library=library)
+        # 传模型实例/queryset，由 LibraryDetailOutSerializer 统一序列化，
+        # 不能先 .data 再塞进去——那会把 list[dict] 二次序列化，
+        # BookOutSerializer.borrow_status 是方法字段，对 dict 取 .borrow_records 会 AttributeError。
+        # 加 with_active_borrow 注解：borrow_status 派生零 N+1。
+        books = with_active_borrow(Book.objects.filter(owner=request.user, library=library))
         result = {
-            "library": LibraryOutSerializer(library).data,
-            "books": BookOutSerializer(books, many=True).data,
+            "library": library,
+            "books": books,
         }
         return Response(LibraryDetailOutSerializer(result).data, status=status.HTTP_200_OK)
 

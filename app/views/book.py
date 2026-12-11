@@ -15,7 +15,7 @@ from app.serializers.book import (
     BookOutSerializer,
     BookListOutSerializer,
 )
-from app.utils import friend_ids, get_visible_book, order_with_tiebreaker
+from app.utils import friend_ids, get_visible_book, order_with_tiebreaker, with_active_borrow
 
 class BookListView(APIView):
     """图书列表（我的 / 公开 / 好友） + 新增图书"""
@@ -79,6 +79,9 @@ class BookListView(APIView):
                 return Response({'detail': 'library_id 必须是整数'}, status=status.HTTP_400_BAD_REQUEST)
         if keyword:
             queryset = queryset.filter(Q(book_name__icontains=keyword) | Q(author__icontains=keyword))
+
+        # 注解 active_borrow_exists：出参 borrow_status 由未归还借阅记录派生，列表零 N+1
+        queryset = with_active_borrow(queryset)
 
         # 排序白名单防注入；末尾追加 book_id 保证 OFFSET 分页稳定（微秒时间戳撞车不丢/不重）
         ordering = request.query_params.get('ordering')
