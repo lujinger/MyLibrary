@@ -11,11 +11,8 @@ class Book(models.Model):
         ('private', '私密'),
         ('friends_only', '仅好友可见'),
     )
-
-    BORROW_STATUS_CHOICES = (
-        ('available', '可借'),
-        ('borrowed', '已借出'),
-    )
+    # 注意：借阅状态不再存字段，由 BorrowRecord(return_date IS NULL) 派生，
+    # 见 app/utils.with_active_borrow 与 app/serializers/book.BookOutSerializer
 
     book_id = models.AutoField(primary_key=True, verbose_name="图书ID")
     book_name = models.CharField(max_length=100, db_index=True, verbose_name="图书名称")
@@ -25,7 +22,6 @@ class Book(models.Model):
     cover_url = models.URLField(null=True, blank=True, verbose_name="封面图片URL")
     isbn = models.CharField(max_length=20, null=True, blank=True, verbose_name="ISBN编号")
     permission = models.CharField(max_length=12, choices=PERMISSION_CHOICES, default='public', verbose_name="可见权限")
-    borrow_status = models.CharField(max_length=10, choices=BORROW_STATUS_CHOICES, default='available', verbose_name="借阅状态")
     view_count = models.IntegerField(default=0, verbose_name="浏览次数")
     owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name='books', verbose_name="书主")
     # 每本书必须归属一个馆；馆删除时书级联删除（容器语义）

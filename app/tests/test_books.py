@@ -50,7 +50,8 @@ class BookCreateAPITests(BookAPITestBase):
         self.assertEqual(book.book_name, '三体')
         self.assertEqual(book.publisher, '未知出版社')
         self.assertEqual(book.permission, 'public')
-        self.assertEqual(book.borrow_status, 'available')
+        # v0.4.0：borrow_status 由未归还记录派生，新建书无在借记录 → 出参 available
+        self.assertEqual(resp.data['borrow_status'], 'available')
         self.assertEqual(book.view_count, 0)
 
     def test_create_missing_author_returns_400(self):
@@ -191,11 +192,14 @@ class BookUpdateAPITests(BookAPITestBase):
         self.assertEqual(resp.data['book_name'], '三体（修订版）')
         self.assertEqual(resp.data['author'], '刘慈欣')
 
-    def test_patch_invalid_borrow_status_returns_400(self):
+    def test_patch_borrow_status_is_read_only(self):
+        """v0.4.0 契约变更：borrow_status 只读，PATCH 传入被静默忽略（200 且值不变），
+        不再像旧版那样对非法值返回 400——改状态唯一入口是借出/归还/批准"""
         resp = self.client.patch(
             reverse('book-detail', args=[self.book_a_id]),
             {'borrow_status': 'lost'}, format='json')
-        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data['borrow_status'], 'available')
 
     def test_put_full_update_returns_200(self):
         resp = self.client.put(

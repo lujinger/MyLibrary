@@ -51,7 +51,8 @@ class BorrowRequestCreateView(APIView):
         book = get_visible_book(request.user, book_id)
         if book.owner_id == request.user.pk:
             return Response({"detail": "不能申请借阅自己的图书"}, status=status.HTTP_400_BAD_REQUEST)
-        if book.borrow_status != "available":
+        # v0.4.0：在借判定改由未归还记录派生，不再读 book.borrow_status 字段
+        if BorrowRecord.objects.filter(book=book, return_date__isnull=True).exists():
             return Response({"detail": "该书当前已借出，暂不接受申请"}, status=status.HTTP_400_BAD_REQUEST)
         if BorrowRequest.objects.filter(book=book, requester=request.user,
                                         status=BorrowRequest.STATUS_PENDING).exists():
@@ -111,7 +112,7 @@ class BorrowRequestReceivedListView(_BaseBorrowRequestListView):
         return BorrowRequest.objects.filter(book__owner=request.user)
 
 class BorrowRequestApproveView(APIView):
-    """批准申请：CAS 抢占处理权 + 事务内生成借阅记录 + 置书已借出 + 自动拒绝其余pending"""
+    """批准申请：CAS 抢占处理权 + 行锁书派生复查 + 事务内生成借阅记录 + 自动拒绝其余pending"""
 
     permission_classes = [IsAuthenticated]
 
@@ -129,11 +130,17 @@ class BorrowRequestApproveView(APIView):
         if borrow_request.status != BorrowRequest.STATUS_PENDING:
             return Response({"detail": "该申请已处理，不能重复操作"}, status=status.HTTP_400_BAD_REQUEST)
         book = borrow_request.book
-        if book.borrow_status != "available":
+        # 快速失败：派生校验（存在未归还记录即已借出），减少无意义加锁
+        if BorrowRecord.objects.filter(book=book, return_date__isnull=True).exists():
             return Response({"detail": "该书已被借出，无法批准"}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
             with transaction.atomic():
+                # 行锁书，事务内权威复查（与借出共用同一防线），锁顺序固定先书后记录避免死锁
+                book = Book.objects.select_for_update().get(pk=book.pk)
+                if BorrowRecord.objects.filter(book=book, return_date__isnull=True).exists():
+                    return Response({"detail": "该书已被借出，无法批准"}, status=status.HTTP_400_BAD_REQUEST)
+
                 # CAS（Compare-And-Swap）：把"状态仍是 pending"的判断与更新合成一条 SQL，
                 # 由数据库仲裁并发——不依赖唯一约束的隐式兜底，即使约束被误删也不会刷出重复记录
                 updated = BorrowRequest.objects.filter(
@@ -157,10 +164,7 @@ class BorrowRequestApproveView(APIView):
                     due_date=borrow_request.due_date,
                     request=borrow_request,
                 )
-                # update_fields 会跳过 auto_now，需手动刷新 updated_at（批准借出是实质变更）
-                book.borrow_status = "borrowed"
-                book.updated_at = timezone.now()
-                book.save(update_fields=["borrow_status", "updated_at"])
+                # 不再写 book.borrow_status：状态由记录派生，批准借出即自动 borrowed
 
                 # 约束保证一书同时仅一条在借：批准后其余 pending 永不可能再被批准，
                 # 批量拒绝给每个申请者确定终态；decided_by 留空 = 系统自动拒绝，与手动拒绝可区分

@@ -50,25 +50,23 @@ class StatsOverviewFullTests(StatsTestBase):
 
     def setUp(self):
         super().setUp()
-        # alice 的 3 本书：2 本 available，1 本 borrowed
+        # alice 的 3 本书：book3 将因下面的在借记录被派生为 borrowed，其余 available
         self.alice_book1 = Book.objects.create(book_name='三体', author='刘慈欣', owner=self.alice, library=self.alice.libraries.get(is_default=True))
         self.alice_book2 = Book.objects.create(book_name='活着', author='余华', owner=self.alice, library=self.alice.libraries.get(is_default=True))
-        self.alice_book3 = Book.objects.create(book_name='围城', author='钱钟书', owner=self.alice, library=self.alice.libraries.get(is_default=True), borrow_status='borrowed')
+        self.alice_book3 = Book.objects.create(book_name='围城', author='钱钟书', owner=self.alice, library=self.alice.libraries.get(is_default=True))
         # bob 的 1 本书
         self.bob_book = Book.objects.create(book_name='百年孤独', author='马尔克斯', owner=self.bob, library=self.bob.libraries.get(is_default=True))
 
-        # lending：alice 的书被借出——1 条在借、1 条已归还
+        # lending：alice 的书被借出——1 条在借（使 alice_book3 派生 borrowed）、1 条已归还
         BorrowRecord.objects.create(book=self.alice_book3, borrower_name='张三', return_date=None)
         from django.utils import timezone
         BorrowRecord.objects.create(book=self.alice_book1, borrower_name='李四', return_date=timezone.localdate())
 
         # borrowing：alice 借入未归还（borrower=alice，书是 bob 的）。
         # 注意：这条记录同时让 bob 的 lending_active=1（bob 把书借给了 alice，未归还），
-        # 与真实语义一致——切换到 bob 时必须计入，不能断言为 0。
+        # 也让 bob_book 派生 borrowed——与真实语义一致，切换到 bob 时必须计入。
+        # v0.4.0：不再需要手工同步 book.borrow_status，状态由这条未归还记录直接派生。
         BorrowRecord.objects.create(book=self.bob_book, borrower_name='bob', borrower=self.alice, return_date=None)
-        # 保持 book.borrow_status 与在借记录语义一致（真实借出流程会同步置 borrowed）
-        self.bob_book.borrow_status = 'borrowed'
-        self.bob_book.save(update_fields=['borrow_status'])
 
         # 好友：alice ↔ bob
         a_id, b_id = sorted([self.alice.pk, self.bob.pk])
@@ -87,7 +85,7 @@ class StatsOverviewFullTests(StatsTestBase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         data = resp.data
         self.assertEqual(data['book_total'], 3)               # alice 的 3 本书
-        self.assertEqual(data['book_borrowed'], 1)            # alice_book3 状态 borrowed
+        self.assertEqual(data['book_borrowed'], 1)            # alice_book3 有未归还记录
         self.assertEqual(data['lending_active'], 1)           # alice 的书在借未还
         self.assertEqual(data['lending_returned'], 1)         # alice 的书累计已还
         self.assertEqual(data['borrowing_active'], 1)         # alice 借入未还
@@ -102,7 +100,7 @@ class StatsOverviewFullTests(StatsTestBase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         data = resp.data
         self.assertEqual(data['book_total'], 1)               # bob 只有 1 本书
-        self.assertEqual(data['book_borrowed'], 1)            # bob_book 状态 borrowed（且不被 alice 计入）
+        self.assertEqual(data['book_borrowed'], 1)            # bob_book 有未归还记录（且不被 alice 计入）
         self.assertEqual(data['lending_active'], 1)           # bob 把书借给了 alice，未归还
         self.assertEqual(data['lending_returned'], 0)
         self.assertEqual(data['borrowing_active'], 0)         # bob 没借入

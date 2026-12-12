@@ -1,3 +1,4 @@
+
 # D:\project\Python\MyLibrary\app\tests\test_borrow_request.py
 from datetime import timedelta
 
@@ -211,8 +212,11 @@ class BorrowRequestApproveAPITests(BorrowRequestTestBase):
 
     def test_approve_sets_book_borrowed(self):
         self.approve(self.req_id)
-        self.public_book.refresh_from_db()
-        self.assertEqual(self.public_book.borrow_status, 'borrowed')
+        # v0.4.0：状态由未归还记录派生（不再读已删除的 borrow_status 字段）
+        self.assertTrue(BorrowRecord.objects.filter(
+            book=self.public_book, return_date__isnull=True).exists())
+        resp = self.client.get(reverse('book-detail', args=[self.public_book.book_id]))
+        self.assertEqual(resp.data['borrow_status'], 'borrowed')
 
     def test_approve_auto_rejects_other_pending(self):
         # carol 也申请同一本书
@@ -281,8 +285,10 @@ class BorrowRequestRejectAPITests(BorrowRequestTestBase):
 
     def test_reject_does_not_change_book_status(self):
         self.reject(self.req_id)
-        self.public_book.refresh_from_db()
-        self.assertEqual(self.public_book.borrow_status, 'available')
+        # v0.4.0：拒绝不产生记录，派生状态保持 available（从出参断言）
+        self.assertFalse(BorrowRecord.objects.filter(book=self.public_book).exists())
+        resp = self.client.get(reverse('book-detail', args=[self.public_book.book_id]))
+        self.assertEqual(resp.data['borrow_status'], 'available')
 
     def test_reject_duplicate_returns_400(self):
         self.reject(self.req_id)

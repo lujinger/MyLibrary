@@ -29,7 +29,7 @@ class BorrowAPITestBase(APITestCase):
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
 
     def create_book(self, book_name='三体', author='刘慈欣'):
-        """通过 API 建书。返回 book——id（属默认归当前用户默认馆、状态available）"""
+        """通过 API 建书。返回 book_id（归属当前用户默认馆，无在借记录 → 派生 available）"""
         resp = self.client.post(
             reverse('book-list'),
             {'book_name': book_name, 'author': author},
@@ -64,10 +64,12 @@ class BorrowCreateAPITests(BorrowAPITestBase):
         self.assertEqual(resp.data['book_name'], '三体')
 
     def test_borrow_updates_book_status(self):
-        """借出后书状态必须变为 borrowed （真正启用 borrow_status 字段）"""
+        """借出后书状态必须变为 borrowed（v0.4.0：由未归还记录派生，从出参断言）"""
         self.borrow(self.book_id)
-        book = Book.objects.get(book_id=self.book_id)
-        self.assertEqual(book.borrow_status, 'borrowed')
+        self.assertEqual(
+            BorrowRecord.objects.filter(book_id=self.book_id, return_date__isnull=True).count(), 1)
+        resp = self.client.get(reverse('book-detail', args=[self.book_id]))
+        self.assertEqual(resp.data['borrow_status'], 'borrowed')
 
     def test_borrow_without_token_401(self):
         self.client.credentials()
@@ -127,10 +129,12 @@ class BorrowReturnAPITests(BorrowAPITestBase):
         self.assertEqual(resp.data['return_date'], timezone.localdate().isoformat())
 
     def test_return_restores_book_status(self):
-        """归还后书状态必须恢复为 available"""
+        """归还后书状态必须恢复为 available（v0.4.0：无未归还记录即 available）"""
         self.return_book(self.record_id)
-        book = Book.objects.get(book_id=self.book_id)
-        self.assertEqual(book.borrow_status, 'available')
+        self.assertFalse(
+            BorrowRecord.objects.filter(book_id=self.book_id, return_date__isnull=True).exists())
+        resp = self.client.get(reverse('book-detail', args=[self.book_id]))
+        self.assertEqual(resp.data['borrow_status'], 'available')
 
     def test_return_twice_400(self):
         self.return_book(self.record_id)
@@ -142,7 +146,7 @@ class BorrowReturnAPITests(BorrowAPITestBase):
         self.auth_as(self.user_b)
         resp = self.return_book(self.record_id)
         self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
-        # 记录未被归还，书状态仍为 borrowed
+        # 记录未被归还，派生状态仍为 borrowed
         record = BorrowRecord.objects.get(record_id=self.record_id)
         self.assertIsNone(record.return_date)
 

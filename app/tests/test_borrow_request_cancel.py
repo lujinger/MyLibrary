@@ -1,3 +1,4 @@
+
 # D:\project\Python\MyLibrary\app\tests\test_borrow_request_cancel.py
 from django.urls import reverse
 from rest_framework import status
@@ -29,8 +30,10 @@ class BorrowRequestCancelAPITests(BorrowRequestTestBase):
     def test_cancel_does_not_create_record_or_change_book(self):
         self.cancel(self.req_id)
         self.assertFalse(BorrowRecord.objects.filter(request_id=self.req_id).exists())
-        self.public_book.refresh_from_db()
-        self.assertEqual(self.public_book.borrow_status, 'available')
+        # v0.4.0：撤回不产生记录，派生状态保持 available（从出参断言）
+        self.assertFalse(BorrowRecord.objects.filter(book=self.public_book).exists())
+        resp = self.client.get(reverse('book-detail', args=[self.public_book.book_id]))
+        self.assertEqual(resp.data['borrow_status'], 'available')
 
     def test_cancel_after_cancelled_can_reapply(self):
         # 约束只锁 pending：撤回后可重新申请，不会被永久卡住
