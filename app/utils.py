@@ -1,7 +1,7 @@
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.shortcuts import get_object_or_404
 
-from app.models import Book, Friendship
+from app.models import Book, BorrowRecord, Friendship
 
 def friend_ids(user) -> set:
     """返回当前用户的好友 user_id 集合（用于行级可见性过滤）
@@ -56,3 +56,15 @@ def order_with_tiebreaker(queryset, ordering, allowed, default_field, pk_field):
             return None
         return queryset.order_by(field, pk_field)
     return queryset.order_by(default_field, pk_field)
+
+def with_active_borrow(queryset):
+    """为 Book queryset 注解 active_borrow_exists：该书是否存在未归还的借阅记录。
+
+    借阅状态的唯一事实源是 BorrowRecord.return_date（v0.4.0 起 Book 不再存 borrow_status）。
+    列表接口统一调用本函数，BookOutSerializer.borrow_status 直接读注解，零 N+1；
+    单对象接口未注解时由序列化器回退一次 exists() 查询。"""
+    return queryset.annotate(
+        active_borrow_exists=Exists(
+            BorrowRecord.objects.filter(book=OuterRef("pk"), return_date__isnull=True)
+        )
+    )

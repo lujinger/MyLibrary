@@ -17,10 +17,16 @@ class StatsOverviewView(APIView):
     @extend_schema(summary="概览统计", responses=StatsOverviewOutSerializer)
     def get(self, request):
         me = request.user
-        # 同一模型多个计数合并为一条 SQL（条件聚合 Count + filter），避免 N+1
+        # v0.4.0：book_borrowed 改由未归还借阅记录派生（单一事实源），
+        # 不再读已删除的 Book.borrow_status 字段；
+        # distinct=True 防止一本多历史记录导致 JOIN 行放大（total 与 borrowed 都加）。
         book_agg = Book.objects.filter(owner=me).aggregate(
-            total=Count("pk"),
-            borrowed=Count("pk", filter=Q(borrow_status="borrowed")),
+            total=Count("pk", distinct=True),
+            borrowed=Count(
+                "borrow_records",
+                filter=Q(borrow_records__return_date__isnull=True),
+                distinct=True,
+            ),
         )
         lending_agg = BorrowRecord.objects.filter(book__owner=me).aggregate(
             active=Count("pk", filter=Q(return_date__isnull=True)),

@@ -48,6 +48,10 @@ class BorrowRecord(models.Model):
                 name="unique_active_borrow_per_book"
             ),
         ]
+        indexes = [
+            # 支撑 Book 列表 Exists 子查询与 /stats 条件聚合：某书是否存在未归还记录
+            models.Index(fields=["book", "return_date"], name="br_book_return_idx"),
+        ]
 
     @property
     def status(self) -> str:
