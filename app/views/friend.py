@@ -1,3 +1,4 @@
+# D:\project\Python\MyLibrary\app\views\friend.py
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
@@ -8,7 +9,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from app.models import FriendRequest, Friendship, User
+from app.models import FriendRequest, Friendship, Notification, User
 from app.serializers.friend import (
     FriendRequestCreateSerializer,
     FriendRequestRejectSerializer,
@@ -17,7 +18,7 @@ from app.serializers.friend import (
     FriendOutSerializer,
     FriendListOutSerializer,
 )
-from app.utils import friend_ids, parse_page
+from app.utils import friend_ids, parse_page, push_notification
 
 # 从模型 STATUS_CHOICES 派生合法状态集，模型加状态时自动同步（与借阅申请同模式）
 _VALID_STATUSES = {choice[0] for choice in FriendRequest.STATUS_CHOICES}
@@ -65,7 +66,16 @@ class FriendRequestCreateView(APIView):
             return Response({"detail": "你已发送过好友请求，请等待处理"}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            friend_request = serializer.save(requester=request.user, addressee=addressee)
+            with transaction.atomic():
+                friend_request = serializer.save(requester=request.user, addressee=addressee)
+                # v0.4.1：通知被申请人，与申请同事务（申请回滚则通知不产生）
+                push_notification(
+                    recipient=addressee,
+                    notification_type=Notification.TYPE_FRIEND_REQUEST_RECEIVED,
+                    content=f"{request.user.username} 请求添加你为好友：{friend_request.message}",
+                    target_type="friend_request",
+                    target_id=friend_request.request_id,
+                )
         except IntegrityError:
             # 部分唯一约束兜底并发
             return Response({"detail": "你已发送过好友请求，请等待处理"}, status=status.HTTP_400_BAD_REQUEST)
@@ -142,6 +152,14 @@ class FriendRequestAcceptView(APIView):
                 # 无向关系去重：永远 sorted，小的放 user_a；get_or_create 幂等
                 a, b = sorted([friend_request.requester_id, friend_request.addressee_id])
                 Friendship.objects.get_or_create(user_a_id=a, user_b_id=b)
+                # v0.4.1：通知发起人，与好友关系事实同事务
+                push_notification(
+                    recipient=friend_request.requester_id,
+                    notification_type=Notification.TYPE_FRIEND_REQUEST_ACCEPTED,
+                    content=f"{request.user.username} 已接受你的好友申请",
+                    target_type="friend_request",
+                    target_id=friend_request.request_id,
+                )
         except IntegrityError:
             return Response({"detail": "该请求已处理，不能重复操作"}, status=status.HTTP_400_BAD_REQUEST)
         friend_request.refresh_from_db()
@@ -171,6 +189,14 @@ class FriendRequestRejectView(APIView):
         )
         if updated == 0:
             return Response({"detail": "该请求已处理，不能重复操作"}, status=status.HTTP_400_BAD_REQUEST)
+        # v0.4.1：通知发起人，CAS 成功后才通知
+        push_notification(
+            recipient=friend_request.requester_id,
+            notification_type=Notification.TYPE_FRIEND_REQUEST_REJECTED,
+            content=f"{request.user.username} 拒绝了你的好友申请：{reject_reason or '未填写原因'}",
+            target_type="friend_request",
+            target_id=friend_request.request_id,
+        )
         friend_request.refresh_from_db()
         return Response(FriendRequestOutSerializer(friend_request).data, status=status.HTTP_200_OK)
 

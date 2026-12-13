@@ -1,7 +1,9 @@
+# D:\project\Python\MyLibrary\app\utils.py
 from django.db.models import Exists, OuterRef, Q
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 
-from app.models import Book, BorrowRecord, Friendship
+from app.models import Book, BorrowRecord, Friendship, Notification
 
 def friend_ids(user) -> set:
     """返回当前用户的好友 user_id 集合（用于行级可见性过滤）
@@ -68,3 +70,48 @@ def with_active_borrow(queryset):
             BorrowRecord.objects.filter(book=OuterRef("pk"), return_date__isnull=True)
         )
     )
+
+def push_notification(recipient, notification_type, content, target_type, target_id):
+    """写入一条站内通知：必须在业务事务内调用，通知与业务事实原子一致（docs/09 §2）。
+
+    content 为生成时的快照文案（含用户名/书名/原因），超长截断到 200；
+    recipient 传 User 实例或主键均可：Django 不接受对 FK 属性直接赋主键，
+    实例取 pk、主键走 recipient_id 赋值通道；
+    target 指针不用 FK，对象删除后通知保留历史价值。"""
+    return Notification.objects.create(
+        recipient_id=recipient.pk if hasattr(recipient, "pk") else recipient,
+        notification_type=notification_type,
+        content=content[:200],
+        target_type=target_type,
+        target_id=target_id,
+    )
+
+def sync_overdue_notifications(user):
+    """收件箱查询时惰性生成逾期提醒（docs/09 §5）。
+
+    逾期 ⇔ 未归还 且 due_date 非空 且 due_date < 今天；
+    幂等规则：同 target_id 已有未读 borrow_overdue 通知则跳过，
+    已读后不再重新生成（不打扰已读过的提醒），归还后自然不再新增。"""
+    today = timezone.localdate()
+    overdue_records = BorrowRecord.objects.filter(
+        book__owner=user,
+        return_date__isnull=True,
+        due_date__lt=today,
+    ).select_related("book")
+    for record in overdue_records:
+        has_unread = Notification.objects.filter(
+            recipient=user,
+            notification_type=Notification.TYPE_BORROW_OVERDUE,
+            target_id=record.record_id,
+            is_read=False,
+        ).exists()
+        if has_unread:
+            continue
+        overdue_days = (today - record.due_date).days
+        push_notification(
+            recipient=user,
+            notification_type=Notification.TYPE_BORROW_OVERDUE,
+            content=f"《{record.book.book_name}》借给{record.borrower_name}已逾期{overdue_days}天未归还",
+            target_type="borrow_record",
+            target_id=record.record_id,
+        )

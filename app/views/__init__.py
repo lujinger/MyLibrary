@@ -1,3 +1,4 @@
+# D:\project\Python\MyLibrary\app\views\__init__.py
 from app.views.auth import RegisterView, LoginView, MeView
 from app.views.book import BookListView, BookDetailView
 from app.views.library import LibraryListView, LibraryDetailView, LibraryBookActionView
@@ -11,6 +12,9 @@ from app.views.friend import (
     FriendRequestAcceptView, FriendRequestRejectView, FriendRequestCancelView,
     FriendListView, FriendDeleteView,
 )
+from app.views.notification import (
+    NotificationListView, NotificationReadView, NotificationReadAllView,
+)
 from app.views.stats import StatsOverviewView
 
 __all__ = ["RegisterView", "LoginView", "MeView", "BookListView", "BookDetailView",
@@ -20,4 +24,5 @@ __all__ = ["RegisterView", "LoginView", "MeView", "BookListView", "BookDetailVie
            "BorrowRequestApproveView", "BorrowRequestRejectView", "BorrowRequestCancelView",
            "FriendRequestCreateView", "FriendRequestSentListView", "FriendRequestReceivedListView",
            "FriendRequestAcceptView", "FriendRequestRejectView", "FriendRequestCancelView",
-           "FriendListView", "FriendDeleteView", "StatsOverviewView"]
+           "FriendListView", "FriendDeleteView", "StatsOverviewView",
+           "NotificationListView", "NotificationReadView", "NotificationReadAllView"]

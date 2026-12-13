@@ -1,3 +1,4 @@
+# D:\project\Python\MyLibrary\app\views\borrow_request.py
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
@@ -8,14 +9,14 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from app.models import Book, BorrowRecord, BorrowRequest
+from app.models import Book, BorrowRecord, BorrowRequest, Notification
 from app.serializers.borrow_request import (
     BorrowRequestCreateSerializer,
     BorrowRequestRejectSerializer,
     BorrowRequestOutSerializer,
     BorrowRequestListOutSerializer,
 )
-from app.utils import get_visible_book, parse_page
+from app.utils import get_visible_book, parse_page, push_notification
 
 # 从模型 STATUS_CHOICES 派生合法状态集，杜绝与模型定义重复硬编码（模型加状态时这里自动同步）
 _VALID_STATUSES = {choice[0] for choice in BorrowRequest.STATUS_CHOICES}
@@ -59,7 +60,16 @@ class BorrowRequestCreateView(APIView):
             return Response({"detail": "你已有一条待处理的申请，请等待处理"}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            borrow_request = serializer.save(book=book, requester=request.user)
+            with transaction.atomic():
+                borrow_request = serializer.save(book=book, requester=request.user)
+                # v0.4.1：通知书主，与申请同事务（申请回滚则通知不产生）
+                push_notification(
+                    recipient=book.owner_id,
+                    notification_type=Notification.TYPE_BORROW_REQUEST_RECEIVED,
+                    content=f"{request.user.username} 申请借阅《{book.book_name}》：{borrow_request.message}",
+                    target_type="borrow_request",
+                    target_id=borrow_request.request_id,
+                )
         except IntegrityError:
             # 部分唯一约束兜底并发：两个请求同时通过查重，只有一个能插入成功
             return Response({"detail": "你已有一条待处理的申请，请等待处理"}, status=status.HTTP_400_BAD_REQUEST)
@@ -168,11 +178,31 @@ class BorrowRequestApproveView(APIView):
 
                 # 约束保证一书同时仅一条在借：批准后其余 pending 永不可能再被批准，
                 # 批量拒绝给每个申请者确定终态；decided_by 留空 = 系统自动拒绝，与手动拒绝可区分
-                BorrowRequest.objects.filter(book=book, status=BorrowRequest.STATUS_PENDING)\
-                    .exclude(pk=borrow_request.pk).update(
-                        status=BorrowRequest.STATUS_REJECTED,
-                        decided_at=timezone.now(),
-                        updated_at=timezone.now(),
+                other_pending = BorrowRequest.objects.filter(
+                    book=book, status=BorrowRequest.STATUS_PENDING
+                ).exclude(pk=borrow_request.pk)
+                # 先取 (申请人ID, 申请ID) 再批量更新：update 不返回行，逐人通知需提前定位
+                auto_rejected = list(other_pending.values_list("requester_id", "pk"))
+                other_pending.update(
+                    status=BorrowRequest.STATUS_REJECTED,
+                    decided_at=timezone.now(),
+                    updated_at=timezone.now(),
+                )
+                # v0.4.1：批准结果通知申请人；其余 pending 申请人各收自动拒绝通知（全部同事务）
+                push_notification(
+                    recipient=borrow_request.requester_id,
+                    notification_type=Notification.TYPE_BORROW_REQUEST_APPROVED,
+                    content=f"你的《{book.book_name}》借阅申请已批准，请按时归还",
+                    target_type="borrow_request",
+                    target_id=borrow_request.request_id,
+                )
+                for requester_id, rejected_id in auto_rejected:
+                    push_notification(
+                        recipient=requester_id,
+                        notification_type=Notification.TYPE_BORROW_REQUEST_REJECTED,
+                        content=f"你申请借阅的《{book.book_name}》已被他人借出",
+                        target_type="borrow_request",
+                        target_id=rejected_id,
                     )
         except IntegrityError:
             # 应用层校验被并发穿透时，DB 部分唯一约束兜底，转译为友好 400
@@ -212,11 +242,19 @@ class BorrowRequestRejectView(APIView):
         )
         if updated == 0:
             return Response({"detail": "该申请已处理，不能重复操作"}, status=status.HTTP_400_BAD_REQUEST)
+        # v0.4.1：通知申请人，CAS 成功后才通知
+        push_notification(
+            recipient=borrow_request.requester_id,
+            notification_type=Notification.TYPE_BORROW_REQUEST_REJECTED,
+            content=f"书主拒绝了你借《{borrow_request.book.book_name}》的申请：{reject_reason or '未填写原因'}",
+            target_type="borrow_request",
+            target_id=borrow_request.request_id,
+        )
         borrow_request.refresh_from_db()
         return Response(BorrowRequestOutSerializer(borrow_request).data, status=status.HTTP_200_OK)
 
 class BorrowRequestCancelView(APIView):
-    """撤回借阅申请：仅申请人，CAS（Review item 19③）"""
+    """撤回申请：仅申请人，CAS（Review item 19③）"""
 
     permission_classes = [IsAuthenticated]
 
