@@ -1,3 +1,4 @@
+# D:\project\Python\MyLibrary\app\urls.py
 from django.urls import path
 from app.views import (
     RegisterView, LoginView, MeView,
@@ -10,6 +11,7 @@ from app.views import (
     FriendRequestAcceptView, FriendRequestRejectView, FriendRequestCancelView,
     FriendListView, FriendDeleteView,
     StatsOverviewView,
+    NotificationListView, NotificationReadView, NotificationReadAllView,
 )
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
@@ -46,6 +48,10 @@ urlpatterns = [
     path("friend/<int:user_id>", FriendDeleteView.as_view(), name="friend-delete"),
     # 概览统计（三期可选 v0.3.1）
     path("stats/overview", StatsOverviewView.as_view(), name="stats-overview"),
+    # 站内通知（四期可选 v0.4.1）
+    path("notification", NotificationListView.as_view(), name="notification-list"),
+    path("notification/read-all", NotificationReadAllView.as_view(), name="notification-read-all"),
+    path("notification/<int:notification_id>/read", NotificationReadView.as_view(), name="notification-read"),
     # API 文档
     path("schema", SpectacularAPIView.as_view(), name="schema"),
     path("docs", SpectacularSwaggerView.as_view(url_name="schema"), name="swagger-ui")
