@@ -90,8 +90,8 @@ def sync_overdue_notifications(user):
     """收件箱查询时惰性生成逾期提醒（docs/09 §5）。
 
     逾期 ⇔ 未归还 且 due_date 非空 且 due_date < 今天；
-    幂等规则：同 target_id 已有未读 borrow_overdue 通知则跳过，
-    已读后不再重新生成（不打扰已读过的提醒），归还后自然不再新增。"""
+    幂等规则：同 target_id 只要存在过 borrow_overdue 通知（无论已读未读）即跳过，
+    读前不堆叠、读后不重发（docs/09 §5.3），归还后自然不再新增。"""
     today = timezone.localdate()
     overdue_records = BorrowRecord.objects.filter(
         book__owner=user,
@@ -99,13 +99,12 @@ def sync_overdue_notifications(user):
         due_date__lt=today,
     ).select_related("book")
     for record in overdue_records:
-        has_unread = Notification.objects.filter(
+        already_notified = Notification.objects.filter(
             recipient=user,
             notification_type=Notification.TYPE_BORROW_OVERDUE,
             target_id=record.record_id,
-            is_read=False,
         ).exists()
-        if has_unread:
+        if already_notified:
             continue
         overdue_days = (today - record.due_date).days
         push_notification(
