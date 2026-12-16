@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+jobs:
+  test:
+    name: 迁移校验 + 全量测试 + Schema 校验
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: 迁移零漂移校验（模型与迁移不一致即失败）
+        run: python manage.py makemigrations --check --dry-run
+
+      - name: 应用迁移
+        run: python manage.py migrate --noinput
+
+      - name: 全量测试
+        run: python manage.py test
+
+      - name: OpenAPI Schema 校验
+        run: python manage.py spectacular --file schema.yml --validate

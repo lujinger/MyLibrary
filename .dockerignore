@@ -1,0 +1,33 @@
+# Python
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Django 本地产物（绝不能打进镜像）
+db.sqlite3
+*.sqlite3
+staticfiles/
+media/
+*.log
+
+# 环境变量（密钥绝不入镜像）
+.env
+.env.*
+!.env.example
+
+# Git 与 IDE
+.git/
+.gitignore
+.vscode/
+.idea/
+*.swp
+
+# 文档不影响运行，减小镜像体积（可选保留，视需要注释掉）
+docs/
+
+# 系统
+.DS_Store
+Thumbs.db
