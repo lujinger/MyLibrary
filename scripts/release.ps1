@@ -20,8 +20,12 @@ $ErrorActionPreference = "Stop"
 function Step {
     param([string]$Desc, [scriptblock]$Action)
     Write-Host "`n>>> $Desc" -ForegroundColor Cyan
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"   # 原生命令的 stderr 不触发中断，只看退出码
     & $Action
-    if ($LASTEXITCODE -ne 0) {
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $prevEAP
+    if ($code -ne 0) {
         Write-Host "[FAIL] $Desc -- stopped, please investigate" -ForegroundColor Red
         exit 1
     }

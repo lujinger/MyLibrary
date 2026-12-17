@@ -81,6 +81,11 @@ WSGI_APPLICATION = 'MyLibrary.wsgi.application'
 # 数据库：默认 SQLite（本地/CI 零配置）；设置 DB_ENGINE 后切换为外部数据库（如 PostgreSQL）
 _db_engine = os.environ.get('DB_ENGINE')
 if _db_engine:
+    _db_options = {}
+    # Neon 等云数据库强制 SSL，默认 require；本地自建 PG 可设 DB_SSLMODE=disable 关闭
+    _sslmode = os.environ.get('DB_SSLMODE', 'require')
+    if _sslmode:
+        _db_options['sslmode'] = _sslmode
     DATABASES = {
         'default': {
             'ENGINE': _db_engine,
@@ -89,6 +94,7 @@ if _db_engine:
             'PASSWORD': os.environ.get('DB_PASSWORD', ''),
             'HOST': os.environ.get('DB_HOST', ''),
             'PORT': os.environ.get('DB_PORT', ''),
+            'OPTIONS': _db_options,
         }
     }
 else:
