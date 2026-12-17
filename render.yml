@@ -3,7 +3,6 @@ services:
   - type: web
     name: mylibrary
     runtime: python
-    pythonVersion: "3.11"
     plan: free                 # 免费实例（15 分钟无访问会休眠，冷启动约 30-50s）
     region: singapore          # 离国内近，延迟低；web 与 db 必须同 region
     branch: main               # 只部署 main 线
