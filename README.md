@@ -2,7 +2,7 @@
 
 面向"书的主人"的实体藏书管理 REST API：录入书目、按"图书馆"分组、借出登记、借阅申请审批、好友共享、站内通知与逾期提醒。
 
-- **当前版本**：v0.4.3
+- **当前版本**：v0.4.4
 - **技术栈**：Django 4.2 + DRF 3.15 + SimpleJWT + drf-spectacular
 - **测试**：219 个用例全绿
 - **数据库**：SQLite（13 个迁移）
@@ -213,6 +213,7 @@ SQLite，单文件 `db.sqlite3`（已在 `.gitignore` 中）。
 | v0.4.1 | 四期可选：通知 | 站内通知（7 事件）、逾期提醒（惰性派生） | 0013 | 219 |
 | v0.4.2 | 文档交付：项目入口与快照治理 | 新增 README 项目入口文档；docs/02 降级为一期快照并补全迁移索引 | 无 | 219 |
 | v0.4.3 | 基础设施：容器化与 CI | Dockerfile + gunicorn、settings 环境变量化、GitHub Actions 自动回归（迁移校验+219 测试+schema 校验） | 无 | 219 |
+| v0.4.4 | 基础设施：Render 部署 | 免认证健康检查端点、WhiteNoise 静态托管、生产安全加固（SSL 重定向/HSTS/安全 Cookie）、render.yaml Blueprint 一键部署 | 无 | 219 |
 
 查看已发布 tag：
 
