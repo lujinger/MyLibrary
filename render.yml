@@ -1,10 +1,12 @@
-# Render Blueprint：连仓库后自动按此配置部署，改配置不用点 UI
+# Render Blueprint：只部署免费 Web 服务；数据库用外部免费 Neon PostgreSQL
+# DB 连接信息在 Render 控制台 Environment 里手动填（不入库，防密钥泄露）
 services:
   - type: web
     name: mylibrary
     runtime: python
+    # Python 版本由根目录 runtime.txt 指定（Render 不支持在 render.yml 内声明）
     plan: free                 # 免费实例（15 分钟无访问会休眠，冷启动约 30-50s）
-    region: singapore          # 离国内近，延迟低；web 与 db 必须同 region
+    region: singapore          # web 与 Neon db 尽量同区域，降低延迟
     branch: main               # 只部署 main 线
     autoDeploy: true
     buildCommand: "bash render-build.sh"
@@ -17,32 +19,10 @@ services:
         generateValue: true    # Render 自动生成随机密钥，不写进仓库
       - key: ALLOWED_HOSTS
         value: "*"             # 演示用；正式应改为具体域名
-      - key: DB_ENGINE
-        value: django.db.backends.postgresql
-      - key: DB_NAME
-        fromDatabase:
-          name: mylibrary-db
-          property: database
-      - key: DB_USER
-        fromDatabase:
-          name: mylibrary-db
-          property: user
-      - key: DB_PASSWORD
-        fromDatabase:
-          name: mylibrary-db
-          property: password
-      - key: DB_HOST
-        fromDatabase:
-          name: mylibrary-db
-          property: host
-      - key: DB_PORT
-        fromDatabase:
-          name: mylibrary-db
-          property: port
-
-databases:
-  - name: mylibrary-db
-    plan: free                 # 免费 PostgreSQL（90 天后数据清空，个人展示够用）
-    region: singapore
-    databaseName: mylibrary
-    user: mylibrary
+      # —— 数据库连接（在 Render 控制台 Environment 里手动添加，值如下，勿提交到 git）——
+      # DB_ENGINE   = django.db.backends.postgresql
+      # DB_NAME     = <Neon database>
+      # DB_USER     = <Neon user>
+      # DB_PASSWORD = <Neon password>
+      # DB_HOST     = <Neon host>
+      # DB_PORT     = 5432

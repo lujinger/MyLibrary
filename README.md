@@ -2,10 +2,10 @@
 
 面向"书的主人"的实体藏书管理 REST API：录入书目、按"图书馆"分组、借出登记、借阅申请审批、好友共享、站内通知与逾期提醒。
 
-- **当前版本**：v0.4.6
+- **当前版本**：v0.4.7
 - **技术栈**：Django 4.2 + DRF 3.15 + SimpleJWT + drf-spectacular
 - **测试**：219 个用例全绿
-- **数据库**：SQLite（13 个迁移）
+- **数据库**：本地 SQLite（13 个迁移）/ 生产 Neon PostgreSQL（Render 部署）
 - **接口文档**：启动后访问 `/api/docs`（Swagger UI）或 `/api/schema`（OpenAPI）
 
 ---
@@ -216,6 +216,7 @@ SQLite，单文件 `db.sqlite3`（已在 `.gitignore` 中）。
 | v0.4.4 | 基础设施：Render 部署 | 免认证健康检查端点、WhiteNoise 静态托管、生产安全加固（SSL 重定向/HSTS/安全 Cookie）、render.yaml Blueprint 一键部署 | 无 | 219 |
 | v0.4.5 | 部署修复：Render schema | render.yml 移除非法 pythonVersion 字段，改用 runtime.txt 指定 Python 版本 | 无 | 219 |
 | v0.4.6 | 部署修复 + 工程化 | render.yml DB_USER 属性改为 user（修复 Blueprint schema）；新增 scripts/release.ps1 发版脚本封装发版4步与门禁校验 | 无 | 219 |
+| v0.4.7 | 部署修复：接入免费 Neon 数据库 | render.yml 移除 Render 付费 PostgreSQL，数据库改用外部免费 Neon（零成本、数据持久）；settings.py PG 连接支持 `DB_SSLMODE`（默认 require）以适配云端 SSL 要求 | 无 | 219 |
 
 查看已发布 tag：
 
@@ -290,5 +291,5 @@ git push origin develop
 
 - 无异步任务队列：逾期提醒依赖收件箱查询触发，不打开收件箱不会主动推送。
 - 通知目标为弱指针（`target_type + target_id`），目标对象删除后通知仍保留，跳转可能 404。
-- SQLite 单文件存储，未做多实例部署适配。
+- 本地用 SQLite；生产（Render）通过环境变量切换到 Neon PostgreSQL，单实例 Web 服务（免费层 15 分钟无访问会休眠冷启动）。
 - 借阅排队、导出（Excel/CSV）、外部元数据抓取（ISBN）等未实现。
