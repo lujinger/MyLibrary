@@ -12,6 +12,7 @@ from app.views import (
     FriendListView, FriendDeleteView,
     StatsOverviewView,
     NotificationListView, NotificationReadView, NotificationReadAllView,
+    HealthView,
 )
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
@@ -52,6 +53,8 @@ urlpatterns = [
     path("notification", NotificationListView.as_view(), name="notification-list"),
     path("notification/read-all", NotificationReadAllView.as_view(), name="notification-read-all"),
     path("notification/<int:notification_id>/read", NotificationReadView.as_view(), name="notification-read"),
+    # 健康检查（免认证，部署平台探活 / 监控用）
+    path("health", HealthView.as_view(), name="health"),
     # API 文档
     path("schema", SpectacularAPIView.as_view(), name="schema"),
     path("docs", SpectacularSwaggerView.as_view(url_name="schema"), name="swagger-ui")
