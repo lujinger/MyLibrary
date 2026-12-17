@@ -45,6 +45,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',  # PaaS 部署：Django 直接托管静态文件（无 Nginx）
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -171,3 +172,18 @@ SPECTACULAR_SETTINGS = {
     'DESCRIPTION': '图书共享小程序后端接口',
     'VERSION': '1.0.0',
 }
+
+# ---------- 生产部署加固（仅 DEBUG=False 时生效，本地开发不受影响）----------
+if not DEBUG:
+    # Render 在边缘终止 HTTPS，通过 X-Forwarded-Proto 告知应用真实协议
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_CONTENT_TYPE_NOSNIFF = True
+    SECURE_BROWSER_XSS_FILTER = True
+    # WhiteNoise 压缩静态文件（不启用 Manifest 哈希，避免引用缺失导致 500）
+    STATICFILES_STORAGE = 'whitenoise.storage.CompressedStaticFilesStorage'
+    # 全 HTTPS 部署：非 HTTPS 一律重定向（依赖上面的 X-Forwarded-Proto 正确识别协议）
+    SECURE_SSL_REDIRECT = True
+    # HSTS：浏览器强制走 HTTPS；先用 1 小时保守值，确认无问题后可加大到 2592000（30 天）
+    SECURE_HSTS_SECONDS = 3600
