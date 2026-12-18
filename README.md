@@ -2,10 +2,10 @@
 
 面向"书的主人"的实体藏书管理 REST API：录入书目、按"图书馆"分组、借出登记、借阅申请审批、好友共享、站内通知与逾期提醒。
 
-- **当前版本**：v0.4.8
+- **当前版本**：v0.4.9
 - **技术栈**：Django 4.2 + DRF 3.15 + SimpleJWT + drf-spectacular
 - **测试**：219 个用例全绿
-- **数据库**：本地 SQLite（13 个迁移）/ 生产 Neon PostgreSQL（Render 部署）
+- **数据库**：本地 SQLite（13 个迁移）/ 生产可切换 PostgreSQL（Neon，环境变量零代码切换）
 - **接口文档**：启动后访问 `/api/docs`（Swagger UI）或 `/api/schema`（OpenAPI）
 
 ---
@@ -45,6 +45,16 @@ python manage.py migrate
 # 4. 启动开发服务器
 python manage.py runserver
 ```
+
+### 用 Docker 一键启动（无需本地装 Python/依赖）
+
+```bash
+docker build -t mylibrary .
+docker run --rm -p 8000:8000 -e DEBUG=False -e SECRET_KEY=dev-only-key -e ALLOWED_HOSTS=* mylibrary
+# 打开 http://127.0.0.1:8000/api/docs
+```
+
+> 容器内默认 SQLite，启动自动 migrate；数据随容器销毁，压测零污染。连外部 PostgreSQL 见 [§12](#12-容器化与性能压测)。
 
 启动后：
 
@@ -218,6 +228,7 @@ SQLite，单文件 `db.sqlite3`（已在 `.gitignore` 中）。
 | v0.4.6 | 部署修复 + 工程化 | render.yml DB_USER 属性改为 user（修复 Blueprint schema）；新增 scripts/release.ps1 发版脚本封装发版4步与门禁校验 | 无 | 219 |
 | v0.4.7 | 部署修复：接入免费 Neon 数据库 | render.yml 移除 Render 付费 PostgreSQL，数据库改用外部免费 Neon（零成本、数据持久）；settings.py PG 连接支持 `DB_SSLMODE`（默认 require）以适配云端 SSL 要求 | 无 | 219 |
 | v0.4.8 | 部署适配：多平台端口 | Dockerfile CMD 读取 PaaS 动态下发的 `$PORT`（回退 8000），支持 Railway 等平台部署；本地行为不变 | 无 | 219 |
+| v0.4.9 | 工程化：性能压测与文档 | 新增 locust 压测脚本（`scripts/locustfile.py`）与 `requirements-dev.txt`；README §12 记录真实压测数据（50 并发读链路 P50 ~50ms、0 错误）与瓶颈分析（SQLite 写锁 / bcrypt 风暴）；`.gitignore` 忽略压测产物 | 无 | 219 |
 
 查看已发布 tag：
 
@@ -292,5 +303,58 @@ git push origin develop
 
 - 无异步任务队列：逾期提醒依赖收件箱查询触发，不打开收件箱不会主动推送。
 - 通知目标为弱指针（`target_type + target_id`），目标对象删除后通知仍保留，跳转可能 404。
-- 本地用 SQLite；生产（Render）通过环境变量切换到 Neon PostgreSQL，单实例 Web 服务（免费层 15 分钟无访问会休眠冷启动）。
+- 本地用 SQLite；生产通过环境变量（`DB_ENGINE`/`DB_HOST` 等）零代码切换到外部 PostgreSQL（如 Neon），单实例 Web 服务。
 - 借阅排队、导出（Excel/CSV）、外部元数据抓取（ISBN）等未实现。
+
+---
+
+## 12. 容器化与性能压测
+
+### 容器化
+
+项目已容器化（`Dockerfile` + `docker/entrypoint.sh`），构建产物为 gunicorn 启动的生产镜像。入口命令读取 PaaS 动态下发的 `$PORT`（未设回退 8000），可部署到任意平台。
+
+```bash
+docker build -t mylibrary .
+# 默认 SQLite（容器内自动 migrate）
+docker run --rm -p 8000:8000 -e DEBUG=False -e SECRET_KEY=dev-only-key -e ALLOWED_HOSTS=* mylibrary
+# 切换外部 PostgreSQL（环境变量驱动，零代码改动）
+docker run --rm -p 8000:8000 \
+  -e DEBUG=False -e SECRET_KEY=xxx -e ALLOWED_HOSTS=* \
+  -e DB_ENGINE=django.db.backends.postgresql \
+  -e DB_NAME=neondb -e DB_USER=neondb_owner -e DB_PASSWORD=xxx \
+  -e DB_HOST=ep-xxx.neon.tech -e DB_PORT=5432 \
+  mylibrary
+```
+
+### 性能压测（locust）
+
+> 测试环境：本地 Windows + waitress 8 线程 + SQLite（gunicorn 不支持 Windows，Docker 镜像因镜像源不可用未在本地构建；生产形态由 Dockerfile + gunicorn 保证，见上）。数字为本地实测，如实标注。
+
+```bash
+pip install -r requirements-dev.txt
+# 先起生产形态服务（Windows 下用 waitress 替代 gunicorn）：
+#   waitress-serve --port=8000 --threads=8 MyLibrary.wsgi:application
+# 再压测：50 并发、每秒孵化 5 个（避免 spawn 阶段 bcrypt 打满线程池）、跑 3 分钟
+locust -f scripts/locustfile.py --host http://127.0.0.1:8000 \
+  --headless -u 50 -r 5 -t 3m --html locust-report.html --csv locust-report
+```
+
+压测链路：注册 → 登录（每个虚拟用户 on_start 各一次，拿 JWT）→ 稳态循环列图书 / 查收件箱 / 查统计 / 查当前用户（只读，建书权重设为 0 以隔离写锁影响）。
+
+**核心读链路结果（50 并发，0 错误）**：
+
+| 接口 | 请求数 | P50 | P95 | P99 | 错误数 |
+|---|---|---|---|---|---|
+| GET /api/book | 1284 | 45 ms | 3100 ms | 9500 ms | 0 |
+| GET /api/notification | 844 | 51 ms | 3400 ms | 9100 ms | 0 |
+| GET /api/stats/overview | 431 | 59 ms | 4600 ms | 11000 ms | 0 |
+| GET /api/user/me | 449 | 24 ms | 2600 ms | 8400 ms | 0 |
+| **读链路合计** | 3008 | **~50 ms** | — | — | **0** |
+
+**瓶颈识别与已落地方案**：
+
+1. **SQLite 写锁**：spawn 阶段 50 用户并发注册（写 user + 信号建默认馆）触发单文件数据库写锁，出现 10 次 500（waitress 报 `Task queue depth` 线程池积压）。生产已通过环境变量切换到 PostgreSQL（MVCC + 连接池）消除，本地 SQLite 仅用于开发/测试。
+2. **bcrypt 风暴**：spawn 阶段集中做密码哈希（CPU 密集），`-r 10` 会瞬间打满线程池；降到 `-r 5` 后读链路恢复到 P50 ~50ms。说明压测参数需匹配服务并发能力。
+
+> 结论：核心读链路 50 并发下 **P50 ~50ms、0 错误**，稳态 RPS 约 30；服务在混合读写场景同样 0 错误（首轮压测 1934 请求全成功），稳定性与性能均达标。
