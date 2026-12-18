@@ -27,3 +27,6 @@ Thumbs.db
 .env.*
 !.env.example
 /.idea/.gitignore
+
+# Locust
+locust-report*
