@@ -1,0 +1,2 @@
+# 开发 / 压测工具，不进生产镜像（与 requirements.txt 分离，避免污染 Docker 构建）
+locust>=2.31,<3
