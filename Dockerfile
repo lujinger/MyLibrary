@@ -21,8 +21,6 @@ RUN chmod +x docker/entrypoint.sh
 EXPOSE 8000
 
 # entrypoint 负责 collectstatic + migrate，再 exec 启动 gunicorn
+# 用 sh -c 让 shell 展开 $PORT：PaaS（Railway/Render 等）动态下发端口，未设则回退 8000（本地兼容）
 ENTRYPOINT ["docker/entrypoint.sh"]
-CMD ["gunicorn", "MyLibrary.wsgi:application", \
-     "--bind", "0.0.0.0:8000", \
-     "--workers", "3", \
-     "--timeout", "60"]
+CMD ["sh", "-c", "gunicorn MyLibrary.wsgi:application --bind 0.0.0.0:${PORT:-8000} --workers 3 --timeout 60"]
